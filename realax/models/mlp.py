@@ -1,10 +1,4 @@
-"""Policies for the environment tasks (BraxTask, GymnaxTask, KheperaxTask).
-
-Policies subclass realax.tasks.Policy:
-    __call__(obs, policy_state, key) -> (action, policy_state)
-    initialize(key) -> policy_state
-Only their array leaves are optimized: tasks rebuild them with model_factory(params).
-"""
+"""Multi-layer perceptrons."""
 from typing import Callable, Optional
 
 import equinox as eqx

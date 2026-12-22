@@ -28,7 +28,7 @@ class BraxTask(EnvTask):
 		Args:
 		    env: name of a brax environment (brax.envs.get_environment) or an env following brax API
 		    max_steps: episode length limit
-		    model_factory: params -> policy (realax.tasks.Policy)
+		    model_factory: params -> policy (realax.models.Policy)
 		    backend: brax backend when env is a name
 		    record_fn: Transition -> data kept for every step (see EnvTask)
 		    env_kwargs: kwargs of the environment when env is a name

@@ -1,4 +1,4 @@
-from .base import AsQDTask, EnvTask, MultiTask, Policy, QDTask, Rollout, Task, Transition
+from .base import AsQDTask, EnvTask, MultiTask, QDTask, Rollout, Task, Transition
 
 # optional backends: only a missing dependency is ignored
 try:
@@ -61,5 +61,3 @@ def get_env_dimensions(env: str):
 		#TODO
 		raise NotImplementedError(f"no dimensions given for {env}")
 	return dims
-from . import policies
-from .policies import MLPPolicy

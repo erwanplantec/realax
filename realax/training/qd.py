@@ -5,7 +5,7 @@ task(params, key, data) -> (fitness, descriptors, info). Fitness is maximized by
 (qdax maximizes). Genotypes are stored flat in the repertoire (as needed by CMA emitters)
 and unraveled to the structure of params_like before evaluation.
 """
-from typing import Callable, Tuple, Optional
+from typing import Callable, Sequence, Tuple, Optional
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +14,7 @@ from jax.flatten_util import ravel_pytree
 from jaxtyping import Float, PyTree
 
 from .base import BaseTrainer, TrainState
+from .interventions import Intervention
 from .utils import average_over_reps, make_population_eval
 
 from qdax.core.emitters.emitter import Emitter, EmitterState
@@ -65,7 +66,8 @@ class QDTrainer(BaseTrainer):
 		qd_offset: float=0.,
 		progress_bar: Optional[bool] = False,
 		n_devices: int=1,
-		metrics_fn: Optional[Callable]=None):
+		metrics_fn: Optional[Callable]=None,
+		interventions: Sequence[Intervention]=()):
 		"""
 		Args:
 		    emitter (Emitter): qdax emitter (its batch_size is the number of offspring per step)
@@ -85,9 +87,10 @@ class QDTrainer(BaseTrainer):
 		    qd_offset (float): offset subtracted from fitnesses in the qd score (in qdax sign)
 		    progress_bar (Optional[bool]): if a progress bar is displayed during training
 		    n_devices (int): number of devices to split evaluations over
+		    interventions (Sequence[Intervention]): applied after each step (see BaseTrainer)
 		    metrics_fn (Optional[Callable]): extra metrics fn(state, step_data) -> dict
 		"""
-		super().__init__(train_steps, progress_bar, metrics_fn)
+		super().__init__(train_steps, progress_bar, metrics_fn, interventions)
 		self.qd_offset = qd_offset
 
 		if grid_shape is None:

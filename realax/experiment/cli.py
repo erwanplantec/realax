@@ -1,21 +1,29 @@
 """`realax` command line.
 
-    realax run <config> [--seeds 0-4] [--combo I] [--task-id T] [--set a.b=v ...] [--list] [--smoke]
+    realax run <config> [--seeds 0-4] [--combo 1,3] [--task-id T] [--set a.b=v ...] [--list] [--smoke]
     realax submit <config> [--seeds 0-4] [--combos 1,3] [--set a.b=v ...] [--per-gpu K]
                            [--max-queued N] [--dry-run] [sbatch options as --option=value]
+    realax utils ids <config> [--seeds 0-4] [--where key=value ...] [--set a.b=v ...]
 
 run:
   Runs every sweep combo x every seed of --seeds (default 0), one after the other. Finished runs
   are skipped and interrupted ones resume from their last checkpoint, so the same command also adds
   seeds / sweep values, or extends runs (higher `train_steps`).
   --seeds "0-4" | "0,3"  seeds to run (default 0)
-  --combo I              only this sweep combo (see --list)
+  --combo I | "1,3"      only these sweep combos (see --list, or `realax utils ids`)
   --task-id T            a single run (default: $SLURM_ARRAY_TASK_ID if set, unless --seeds or
                          --combo is given): combo = T % n_combos, seed = T // n_combos
   --set a.b=v ...        override config entries; recorded in config.yaml. Mostly for debugging:
                          a change of protocol deserves its own config.
   --list                 print the sweep combos and exit
   --smoke                2 steps of every combo + checkpoint reload, in a temporary folder
+
+utils ids:
+  Table of the task ids (sweep combo x seed) of a config, with the status of each run (done,
+  running, failed), and the commands launching the selected runs. Task id = seed * n_combos + combo.
+  --seeds "0-4"          seeds (columns, default 0)
+  --where key=value ...  only the combos where a swept entry has this value (key: dotted path or
+                         its last part, e.g. popsize=16; included files match by path or name)
 
 Output: <data>/<xx>/<cfg>/[<combo>/]seed_<N>/ (layout: realax.experiment.manager). The project
 (folders, modules registering its components) is read from the [tool.realax] table of the nearest
@@ -40,7 +48,7 @@ def main(argv: list[str] | None = None):
     run = sub.add_parser("run", help="run (or resume) the runs of a config")
     _common(run)
     run.add_argument("--seeds", default=None)
-    run.add_argument("--combo", type=int, default=None)
+    run.add_argument("--combo", default=None, help='sweep combo indices, e.g. 1 or "1,3" or 0-2')
     run.add_argument("--task-id", type=int, default=None)
     run.add_argument("--list", action="store_true")
     run.add_argument("--smoke", action="store_true")
@@ -55,7 +63,24 @@ def main(argv: list[str] | None = None):
     sb.add_argument("--poll", type=int, default=120)
     sb.add_argument("--dry-run", action="store_true", help="print the script and the sbatch command only")
 
+    ut = sub.add_parser("utils", help="experiment utilities")
+    ut_sub = ut.add_subparsers(dest="utility", required=True)
+    ids = ut_sub.add_parser("ids", help="task ids (combo x seed) of a config, with run statuses")
+    ids.add_argument("config", type=Path)
+    ids.add_argument("--seeds", default="0")
+    ids.add_argument("--where", nargs="*", default=[], metavar="KEY=VALUE")
+    ids.add_argument("--set", dest="overrides", nargs="*", default=[], metavar="KEY=VALUE")
+
     args, unknown = parser.parse_known_args(argv)
+    if args.command == "utils":
+        if unknown:
+            parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+        from .utils import ids as ids_text
+        try:
+            print(ids_text(args.config, args.seeds, args.where, args.overrides))
+        except ValueError as e:
+            sys.exit(f"realax: {e}")
+        return
     if args.command == "run" and unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
 

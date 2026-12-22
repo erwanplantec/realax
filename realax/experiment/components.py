@@ -6,12 +6,15 @@ Build order (fixed):
    rest is static: model_factory(params) rebuilds the policy.
 2. task    = TASKS[which](model_factory, **kwargs)      task(params, key, data) -> (fitness, info)
    (qd: (fitness, descriptors, info); grad: (loss, info)).
-3. trainer = TRAINERS[which](components, train_steps=..., **kwargs)   a realax BaseTrainer.
+3. trainer = TRAINERS[which](components, train_steps=..., **kwargs)   a realax BaseTrainer;
+   with an `interventions` list in the config, each item builds
+   INTERVENTIONS[which](components, **kwargs) (a realax Intervention), passed as
+   `interventions=[...]` to the trainer builder.
 4. metrics = METRICS[which](**kwargs)                    optional fn(state, step_data) -> dict,
    added to the trainer's default metrics.
 
 Built-in components:
-    policies: array (a plain array), mlp (realax.tasks.MLPPolicy)
+    policies: array (a plain array), mlp (realax.models.MLPPolicy)
     tasks:    brax, gymnax, kheperax (`qd: true` for the QD version) (when their dependencies are
               installed)
     trainers: es (EvosaxTrainer), qd (QDTrainer), grad (OptaxTrainer)
@@ -28,7 +31,7 @@ import jax.numpy as jnp
 import jax.random as jr
 
 from .config import check_config
-from .registry import EMITTERS, METRICS, POLICIES, TASKS, TRAINERS
+from .registry import EMITTERS, INTERVENTIONS, METRICS, POLICIES, TASKS, TRAINERS
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +58,7 @@ class Experiment:
     @cached_property
     def state_like(self) -> Any:
         """Structure, shapes and dtypes of the train state (nothing is computed)."""
-        return jax.eval_shape(self.trainer.initialize, jr.key(0))
+        return jax.eval_shape(self.trainer.init_state, jr.key(0))
 
 
 def build(config: dict[str, Any], extra_keys: set[str] = frozenset()) -> Experiment:
@@ -73,8 +76,12 @@ def build(config: dict[str, Any], extra_keys: set[str] = frozenset()) -> Experim
     components = Components(config, policy, params_like, model_factory, init_params, task)
 
     metrics_fn = METRICS.build(config["metrics"], config=config) if config.get("metrics") else None
+    extra = {}
+    if config.get("interventions"):   # only then: project trainers need not accept the argument
+        extra["interventions"] = [INTERVENTIONS.build(iv, components, config=config)
+                                  for iv in config["interventions"]]
     trainer = TRAINERS.build(config["trainer"], components, train_steps=config["train_steps"],
-                             metrics_fn=metrics_fn, config=config)
+                             metrics_fn=metrics_fn, config=config, **extra)
     return Experiment(config, components, trainer)
 
 
@@ -102,9 +109,9 @@ def array_policy(shape: int | list[int], init: str = "zeros", scale: float = 1.0
 @POLICIES.register("mlp")
 def mlp_policy(in_size: int | None = None, out_size: int | None = None, env: str | None = None, *,
                key: jax.Array, **kwargs):
-    """realax.tasks.MLPPolicy; in_size / out_size / discrete default to those of `env`
+    """realax.models.MLPPolicy; in_size / out_size / discrete default to those of `env`
     (realax.tasks.ENV_SPACES)."""
-    from ..tasks.policies import MLPPolicy
+    from ..models import MLPPolicy
     if env is not None:
         from ..tasks import ENV_SPACES
         if env not in ENV_SPACES:

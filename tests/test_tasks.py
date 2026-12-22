@@ -5,7 +5,8 @@ import jax.random as jr
 import pytest
 
 import realax as rx
-from realax.tasks import AsQDTask, EnvTask, MultiTask, Policy, QDTask, Task
+from realax.models import Policy
+from realax.tasks import AsQDTask, EnvTask, MultiTask, QDTask, Task
 
 
 class Sphere(Task):

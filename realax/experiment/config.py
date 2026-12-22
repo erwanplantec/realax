@@ -52,7 +52,7 @@ _Loader.add_implicit_resolver(
     list("-+0123456789."))
 
 REQUIRED_KEYS = {"train_steps", "policy", "task", "trainer"}
-OPTIONAL_KEYS = {"logging", "checkpoints", SWEEP_KEY, EXCLUDE_KEY}
+OPTIONAL_KEYS = {"logging", "checkpoints", "interventions", SWEEP_KEY, EXCLUDE_KEY}
 RESOLVED_KEYS = {"seed", "sweep", "slurm"}   # only in the config.yaml of a run
 
 # keep_last: number of most recent checkpoints kept (null = all)
@@ -157,6 +157,13 @@ def check_config(config: dict[str, Any], extra_keys: set[str] = frozenset()):
         if not isinstance(sec, dict) or "which" not in sec:
             raise ValueError(f"Config section `{name}` must be a mapping with a `which` key, got {sec!r}.")
         registry.get(sec["which"])   # raises with the available names
+    ivs = config.get("interventions")
+    if ivs is not None:
+        from .registry import INTERVENTIONS
+        if not isinstance(ivs, list) or not all(isinstance(iv, dict) and "which" in iv for iv in ivs):
+            raise ValueError(f"`interventions` must be a list of mappings with a `which` key, got {ivs!r}.")
+        for iv in ivs:
+            INTERVENTIONS.get(iv["which"])
 
 
 def parse_seeds(spec: Any) -> list[int]:

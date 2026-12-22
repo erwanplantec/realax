@@ -7,6 +7,7 @@ Conventions (shared with QDTrainer):
   raw task output; evosax state fields (best_fitness...) are in evosax's (minimized) sign.
 """
 from ..base import BaseTrainer
+from ..interventions import Intervention, unwrap
 from ..utils import average_over_reps, make_population_eval
 
 import jax
@@ -16,7 +17,7 @@ from jax.flatten_util import ravel_pytree
 from evosax.algorithms import algorithms as ALGORITHMS
 from evosax.algorithms.base import EvolutionaryAlgorithm
 from evosax.algorithms.population_based.base import PopulationBasedAlgorithm
-from typing import Any, Callable, Dict, Optional, Union, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Union, Tuple
 from jaxtyping import Float, PyTree
 
 type TrainState = PyTree
@@ -58,7 +59,8 @@ class EvosaxTrainer(BaseTrainer):
 		init_std: float=0.1,
 		progress_bar: Optional[bool]=False,
 		n_devices: int=1,
-		metrics_fn: Optional[Callable]=None):
+		metrics_fn: Optional[Callable]=None,
+		interventions: Sequence[Intervention]=()):
 		"""
 		Args:
 		    train_steps (int): number of training steps (generations)
@@ -79,9 +81,11 @@ class EvosaxTrainer(BaseTrainer):
 		    progress_bar (Optional[bool]): if a progress bar is displayed during training
 		    n_devices (int): number of devices to split the population over (popsize must
 		    	be divisible by n_devices)
+		    interventions (Sequence[Intervention]): applied after each step (see BaseTrainer)
 		    metrics_fn (Optional[Callable]): extra metrics fn(state, step_data) -> dict
 		"""
-		super().__init__(train_steps=train_steps, progress_bar=progress_bar, metrics_fn=metrics_fn)
+		super().__init__(train_steps=train_steps, progress_bar=progress_bar, metrics_fn=metrics_fn,
+						 interventions=interventions)
 
 		self.params_like = params_like
 		if isinstance(strategy, str):
@@ -167,6 +171,7 @@ class EvosaxTrainer(BaseTrainer):
 	def get_solution(self, state: TrainState) -> Params:
 		"""Current solution as a params pytree: the mean of distribution-based algorithms,
 		the best solution found for population-based ones."""
+		state = unwrap(state)
 		if self.is_population_based:
 			return self.strategy.get_best_solution(state)
 		return self.strategy.get_mean(state)
@@ -190,7 +195,9 @@ class EvosaxTrainer(BaseTrainer):
 					  for i in range(popsize)]
 				return jnp.stack(fs)
 
+		self._check_state(state)
 		eval_fn = jax.jit(eval_fn) if jit_eval else eval_fn
+		intervene = jax.jit(self._intervene)
 		ask_fn = jax.jit(self.strategy.ask) if jit_ask else self.strategy.ask
 		tell_fn = jax.jit(self.strategy.tell) if jit_tell else self.strategy.tell
 
@@ -200,10 +207,13 @@ class EvosaxTrainer(BaseTrainer):
 			steps = tqdm(steps)
 		for i in steps:
 			# same keys as train_step: same results as the other loops
-			ask_key, eval_key, tell_key = jr.split(jr.fold_in(key, i), 3)
-			x, state = ask_fn(ask_key, state, self.es_params)
+			step_key = jr.fold_in(key, i)
+			ask_key, eval_key, tell_key = jr.split(step_key, 3)
+			es_state = unwrap(state)
+			x, es_state = ask_fn(ask_key, es_state, self.es_params)
 			fitness = eval_fn(x, eval_key, data)
-			state, _ = tell_fn(tell_key, x, self._to_evosax(fitness), state, self.es_params)
+			es_state, _ = tell_fn(tell_key, x, self._to_evosax(fitness), es_state, self.es_params)
+			state = intervene(state.replace(train_state=es_state), step_key) if self.interventions else es_state
 
 		return state
 

@@ -1,9 +1,9 @@
-"""Base classes of tasks and policies: the signatures every trainer relies on.
+"""Base classes of tasks: the signatures every trainer relies on.
 
     Task       task(params, key, data=None) -> (fitness, info)         ES, grad (fitness = loss)
     QDTask     task(params, key, data=None) -> (fitness, descriptors, info)   QD
-    Policy     policy(obs, state, key) -> (action, state), policy.initialize(key) -> state
-    EnvTask    a Task rolling out a policy in an environment: subclasses only adapt the env
+    EnvTask    a Task rolling out a policy (realax.models.Policy: policy(obs, state, key) ->
+               (action, state), policy.initialize(key) -> state) in an environment: subclasses only adapt the env
                (env_reset, env_step); fitness, info and recorded data are overridable hooks.
 
 `params` is any pytree (e.g. the array leaves of a policy: tasks rebuild the model with
@@ -106,22 +106,6 @@ class MultiTask(Task):
 
 
 #-------------------------------------------------------------------
-# Policies
-#-------------------------------------------------------------------
-
-class Policy(eqx.Module):
-	"""policy(obs, state, key) -> (action, state); initialize(key) -> initial state (None if stateless).
-	Only its array leaves are optimized: tasks rebuild it with model_factory(params)."""
-
-	@abc.abstractmethod
-	def __call__(self, obs: jax.Array, state: PolicyState, key: jax.Array) -> Tuple[jax.Array, PolicyState]:
-		raise NotImplementedError
-
-	def initialize(self, key: jax.Array) -> PolicyState:
-		return None
-
-
-#-------------------------------------------------------------------
 # Environment tasks
 #-------------------------------------------------------------------
 
@@ -146,8 +130,8 @@ class Rollout(struct.PyTreeNode):
 
 
 class EnvTask(Task):
-	"""Rolls out policy = model_factory(params) for at most max_steps steps (one lax.scan) and
-	returns (fitness(rollout), info(rollout)).
+	"""Rolls out policy = model_factory(params) (a realax.models.Policy) for at most max_steps steps
+	(one lax.scan) and returns (fitness(rollout), info(rollout)).
 
 	Subclasses implement the env adapter:
 	    env_reset(key, data) -> (obs, env_state)

@@ -79,7 +79,7 @@ def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = Non
                 state = mgr.load_checkpoint(step, exp.state_like)
                 say(f"[run] resumed from step {step}")
             else:
-                state = exp.trainer.initialize(init_key)
+                state = exp.trainer.init_state(init_key)
             mgr.truncate(step)   # metrics logged after the checkpoint are redone
             mgr.set_status("running", step)
 
@@ -159,15 +159,19 @@ class Plan:
         return "\n".join(lines)
 
 
-def plan(config_path: str | Path, seeds: Any = None, combo: int | None = None, task_id: int | None = None,
-         overrides: list[str] = (), imports: list[str] = (), use_slurm_env: bool = True) -> Plan:
+def plan(config_path: str | Path, seeds: Any = None, combo: Any = None, task_id: int | None = None,
+         overrides: list[str] = (), imports: list[str] = (), use_slurm_env: bool = True,
+         check: bool = True) -> Plan:
     """Load, override, expand and check a config, and select its runs:
-    every combo (or `combo`) x every seed of `seeds` (default 0), or the single run of `task_id`
-    (combo = task_id % n_combos, seed = task_id // n_combos; default: $SLURM_ARRAY_TASK_ID when
-    neither seeds nor combo is given)."""
+    every combo (or those of `combo`: an index, "1,3", "0-2" or a list) x every seed of `seeds`
+    (default 0), or the single run of `task_id` (combo = task_id % n_combos,
+    seed = task_id // n_combos; default: $SLURM_ARRAY_TASK_ID when neither seeds nor combo is given).
+    check=False skips importing the project's components and checking the configs (no JAX import)."""
     config_path = Path(config_path).resolve()
     project = find_project(config_path)
-    project.import_components(list(imports))
+    if check:
+        from . import components  # noqa: F401  (registers the built-in components)
+        project.import_components(list(imports))
     configs_dir, here = project.configs.resolve(), config_path.parent
     # includes outside the sweep first (overrides can then reach into included blocks); the swept
     # ones (and those set by overrides) once the sweep is expanded
@@ -176,10 +180,12 @@ def plan(config_path: str | Path, seeds: Any = None, combo: int | None = None, t
     if set(base) & RESOLVED_KEYS:
         raise ValueError(f"{sorted(set(base) & RESOLVED_KEYS)} are set by the runner; use seeds / `sweep_on`.")
     combos = [(name, resolve_includes(config, configs_dir, here), params) for name, config, params in expand(base)]
-    for _, config, _ in combos:
-        check_config(config, project.extra_keys)
+    if check:
+        for _, config, _ in combos:
+            check_config(config, project.extra_keys)
     n = len(combos)
-    if combo is not None and not 0 <= combo < n:
+    chosen = None if combo is None else parse_seeds(combo)
+    if chosen is not None and any(not 0 <= c < n for c in chosen):
         raise ValueError(f"combo {combo} out of range [0, {n}).")
     explicit = seeds is not None or combo is not None
     if task_id is not None and explicit:
@@ -190,7 +196,7 @@ def plan(config_path: str | Path, seeds: Any = None, combo: int | None = None, t
         todo = [task_to_combo_seed(task_id, n)]
     else:
         todo = [(c, s) for s in parse_seeds(0 if seeds is None else seeds)
-                for c in (range(n) if combo is None else [combo])]
+                for c in (range(n) if chosen is None else chosen)]
     return Plan(config_path, project, combos, todo)
 
 
@@ -203,7 +209,7 @@ def write_sweep_index(p: Plan):
     tmp.replace(p.exp_dir / "sweep.yaml")
 
 
-def run_experiment(config_path: str | Path, seeds: Any = None, combo: int | None = None,
+def run_experiment(config_path: str | Path, seeds: Any = None, combo: Any = None,
                    task_id: int | None = None, overrides: list[str] = (), imports: list[str] = (),
                    verbose: bool = True) -> dict[tuple[int, int], Any]:
     """Run the selected runs of a config (see `plan`), one after the other.

@@ -5,11 +5,12 @@ Attributes:
     Params (TYPE): Description
 """
 from .base import BaseTrainer, TrainState
+from .interventions import Intervention, unwrap
 
 import jax
 import jax.numpy as jnp
 import optax
-from typing import Callable, Optional, Union, Tuple
+from typing import Callable, Optional, Sequence, Union, Tuple
 from jaxtyping import Float, PyTree
 
 type Params = PyTree[...]
@@ -45,7 +46,8 @@ class OptaxTrainer(BaseTrainer):
 		learning_rate: Optional[float]=0.01,
 		opt_kws: Optional[dict]={},
 	    progress_bar: Optional[bool]=True,
-	    metrics_fn: Optional[Callable]=None):
+	    metrics_fn: Optional[Callable]=None,
+	    interventions: Sequence[Intervention]=()):
 		"""Summary
 		
 		Args:
@@ -55,10 +57,12 @@ class OptaxTrainer(BaseTrainer):
 		    loss_fn (Callable[[Params, jax.Array], Float]): Description
 		    learning_rate (Optional[float], optional): Description
 		    opt_kws (Optional[dict], optional): Description
+		    interventions (Sequence[Intervention]): applied after each step (see BaseTrainer)
 		    metrics_fn (Optional[Callable], optional): extra metrics fn(state, step_data) -> dict
 		    progress_bar (Optional[bool], optional): Description
 		"""
-		super().__init__(epochs, progress_bar=progress_bar, metrics_fn=metrics_fn)
+		super().__init__(epochs, progress_bar=progress_bar, metrics_fn=metrics_fn,
+						 interventions=interventions)
 		
 		if isinstance(optimizer, str):
 			OPT = getattr(optax, optimizer)
@@ -144,8 +148,8 @@ def optimize(
 
 	if use_scan:
 		state, data = opt.init_and_train(key)
-		return state.params, state, data
+		return unwrap(state).params, state, data
 	else:
 		state = opt.init_and_train_(key)
-		return state.params, state
+		return unwrap(state).params, state
  

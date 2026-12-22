@@ -2,7 +2,7 @@
 
 A config section {which: name, **kwargs} builds REGISTRY[name](*args, **kwargs). The name of a
 registry is the config key of its section (`task:` -> TASKS): a project registry, e.g.
-`INTERVENTIONS = Registry("intervention")`, makes `intervention:` a valid config key.
+`NOISES = Registry("noise")`, makes `noise:` a valid config key.
 
     import realax.experiment as rxe
 
@@ -85,6 +85,7 @@ TASKS = Registry("task")
 TRAINERS = Registry("trainer")
 METRICS = Registry("metrics")
 EMITTERS = Registry("emitter", top_level=False)
+INTERVENTIONS = Registry("intervention", top_level=False)   # items of the `interventions` list
 
 
 def top_level_registries() -> dict[str, Registry]:

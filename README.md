@@ -122,16 +122,36 @@ params, final_state, data = rx.optimize(
 )
 ```
 
+## Interventions
+
+Every trainer accepts `interventions=[...]`: subclasses of `rx.Intervention`, applied in order after each training step (in every loop, inside the jitted ones):
+
+```python
+class ResetMean(rx.Intervention):
+	every: int = eqx.field(static=True)
+
+	def initialize(self, key, train_state):          # intervention state (default: None)
+		return jnp.zeros((), jnp.int32)
+
+	def __call__(self, train_state, count, key):      # -> (train_state, intervention_state)
+		mean = jnp.where(count % self.every == self.every - 1, 0., train_state.mean)
+		return train_state.replace(mean=mean), count + 1
+
+es = rx.EvosaxTrainer(..., interventions=[ResetMean(every=100)])
+state = es.init_and_train_(key)        # IntervenedState(train_state, intervention_states)
+```
+
+With interventions, the loops carry an `rx.IntervenedState`: start them from `trainer.init_state(key)` (`init_and_train*` do), not `trainer.initialize(key)`. Metrics and `get_solution` receive the bare train state (`rx.unwrap(state)`). In experiment configs, `interventions:` is a list of sections of the `rxe.INTERVENTIONS` registry (builders receive the components, like trainers).
+
 # Tasks
 
-Tasks and policies follow the base classes of `realax.tasks` (trainers accept any callable with the same signature, the base classes add shared routines and make the contract explicit):
+Tasks follow the base classes of `realax.tasks` (trainers accept any callable with the same signature, the base classes add shared routines and make the contract explicit):
 
 | class | signature |
 |---|---|
 | `Task` | `task(params, key, data=None) -> (fitness, info)`; `task.evaluate(params, key, reps=5)`, `task.evaluate_population(pop, key)` |
 | `QDTask` | `task(params, key, data=None) -> (fitness, descriptors, info)`, with `descriptor_dim / _min / _max` (used by `QDTrainer` as default grid bounds) |
-| `Policy` | `policy(obs, state, key) -> (action, state)`, `policy.initialize(key) -> state` |
-| `EnvTask` | a `Task` rolling out `model_factory(params)` (a `Policy`) in an environment for at most `max_steps` steps |
+| `EnvTask` | a `Task` rolling out `model_factory(params)` (a `realax.models.Policy`) in an environment for at most `max_steps` steps |
 
 ```python
 class Sphere(rx.Task):
@@ -141,7 +161,16 @@ class Sphere(rx.Task):
 
 `EnvTask` implements the rollout once (one `lax.scan`; env and policy states frozen at the end of the episode); an environment only adapts `env_reset(key, data) -> (obs, env_state)` and `env_step(key, env_state, action, data) -> (obs, env_state, reward, done)`, and can override `fitness(rollout)` (default: sum of rewards) and `info(rollout)` (default: episode length). Per-step data is only kept when asked, with `record_fn(transition)` (e.g. `record_fn=lambda t: t.obs`), so evaluating populations does not store whole trajectories. `task.rollout(params, key)` returns the `Rollout` (final states, total reward, length, trajectory).
 
-Wrappers: `BraxTask`, `GymnaxTask` (`data`, if given, replaces the env params) and `KheperaxTask` (`info["descriptors"]` = final position; `task.qd()` is its `QDTask` version). Environments are given by name or as instances following the brax / gymnax APIs. `MultiTask` sums several tasks, `AsQDTask(task, descriptor_dim, ...)` turns a task with descriptors in its info into a `QDTask`, `MetaEvoTask` evolves with an inner ES. `realax.MLPPolicy` is a ready-made `Policy`.
+Wrappers: `BraxTask`, `GymnaxTask` (`data`, if given, replaces the env params) and `KheperaxTask` (`info["descriptors"]` = final position; `task.qd()` is its `QDTask` version). Environments are given by name or as instances following the brax / gymnax APIs. `MultiTask` sums several tasks, `AsQDTask(task, descriptor_dim, ...)` turns a task with descriptors in its info into a `QDTask`, `MetaEvoTask` evolves with an inner ES.
+
+# Models
+
+`realax.models` holds model implementations (equinox modules: only their array leaves are optimized, tasks rebuild them with `model_factory(params)`):
+
+| | |
+|---|---|
+| `Policy` | interface of the policies rolled out by `EnvTask`: `policy(obs, state, key) -> (action, state)`, `policy.initialize(key) -> state` (None if stateless) |
+| `MLPPolicy` | stateless MLP policy (`discrete=True`: argmax action) |
 
 # Experiments
 
@@ -181,6 +210,8 @@ sweep_on:
 ```
 uv run realax run configs/es/rastrigin.yml --seeds 0-4     # all combos x seeds; resumes / skips finished runs
 uv run realax run configs/es/rastrigin.yml --list          # combos
+uv run realax utils ids configs/es/rastrigin.yml --seeds 0-4 --where trainer=snes   # task ids, statuses, launch commands
+uv run realax run configs/es/rastrigin.yml --combo 1,2 --seeds 0-4                 # only some combos
 uv run realax run configs/es/rastrigin.yml --smoke         # 2 steps of every combo, nothing written
 uv run realax submit configs/es/rastrigin.yml --seeds 0-4  # SLURM job array (settings in [tool.realax.slurm])
 ```

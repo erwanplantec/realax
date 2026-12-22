@@ -1,6 +1,7 @@
 from warnings import warn
 from .evo import *
 from .base import BaseTrainer, TrainState
+from .interventions import IntervenedState, Intervention, unwrap
 from .grad import OptaxState, OptaxTrainer, optimize
 try:
 	from .rl import *

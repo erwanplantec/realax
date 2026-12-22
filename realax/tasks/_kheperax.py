@@ -13,7 +13,7 @@ import jax.random as jr
 import equinox as eqx
 from typing import Callable, Optional
 
-from .base import AsQDTask, EnvTask, Policy, Rollout
+from .base import AsQDTask, EnvTask, Rollout
 
 
 register_target_maze(
@@ -42,7 +42,7 @@ class KheperaxTask(EnvTask):
 		    maze: kheperax maze name; a "-quad" suffix makes the quad version of the maze
 		    has_target: target task (reward: distance to the target) instead of the default one
 		    max_steps: episode length limit
-		    model_factory: params -> policy (realax.tasks.Policy)
+		    model_factory: params -> policy (realax.models.Policy)
 		    record_fn: Transition -> data kept for every step (see EnvTask)
 		    config_kwargs: attributes of the kheperax config to replace
 		    robot_kwargs: attributes of the default robot to replace (e.g. laser_angles)
@@ -76,30 +76,3 @@ class KheperaxTask(EnvTask):
 	#-------------------------------------------------------------------
 	def qd(self) -> AsQDTask:
 		return AsQDTask(self, descriptor_dim=2, descriptor_min=0., descriptor_max=1.)
-
-
-if __name__ == '__main__':
-	import equinox.nn as nn
-	import numpy as np
-
-	class MLP(Policy):
-		mlp: nn.MLP=nn.MLP(7, 2, 32, 1, key=jr.key(1))
-		def __call__(self, obs, state, key):
-			return self.mlp(obs), None
-		def initialize(self, key):
-			return None
-
-	mdl = MLP()
-	prms, sttcs = eqx.partition(mdl, eqx.is_array)
-	fctry = lambda p: eqx.combine(p, sttcs)
-	n_sensors = 5
-	laser_angles = list(np.linspace(-np.pi/4, np.pi/4, n_sensors))
-	tsk = KheperaxTask("standard", False, max_steps=50, model_factory=fctry, robot_kwargs={"laser_angles":laser_angles})
-	f, data = tsk(prms, jr.key(3))
-	print(f, data["descriptors"])
-
-
-
-
-
-

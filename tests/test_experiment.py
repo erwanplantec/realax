@@ -43,6 +43,20 @@ def norm(config):
         return {"mean_norm": jnp.linalg.norm(state.mean)} if trainer == "es" else {}
     return fn
 
+import realax as rx
+
+class Shrink(rx.Intervention):
+    """ES mean *= factor; counts its calls."""
+    factor: float
+    def initialize(self, key, state):
+        return jnp.zeros((), jnp.int32)
+    def __call__(self, state, count, key):
+        return state.replace(mean=state.mean * self.factor), count + 1
+
+@rxe.INTERVENTIONS.register("shrink")
+def shrink(components, factor=0.5):
+    return Shrink(factor)
+
 NOISES = rxe.Registry("noise")
 
 @NOISES.register("gaussian")
@@ -366,3 +380,76 @@ def test_include_errors(project):
     path = write_config(project, "inc/loop", {**ES_CONFIG, "policy": "blocks/loop_a.yml"})
     with pytest.raises(ValueError, match="Circular include"):
         rxe.plan(path)
+
+
+# ---------------------------------------------------------------------------
+# utils ids
+# ---------------------------------------------------------------------------
+
+def test_utils_ids(project, monkeypatch):
+    from realax.experiment.utils import ids
+    config = {**ES_CONFIG, "train_steps": 2, "checkpoints": {"every": 2},
+              "sweep_on": {"trainer": {"popsize": [8, 16]}, "task": {"target": [0.0, 1.0]}}}
+    path = write_config(project, "es/ids", config)
+    rxe.run_experiment(path, combo="1,3", seeds=1, verbose=False)   # several combos at once
+    monkeypatch.chdir(project)
+    text = ids(path, seeds="0-1")
+    lines = text.splitlines()
+    assert lines[0].split() == ["combo", "name", "seed", "0", "seed", "1"]
+    assert lines[2].split() == ["0", "popsize=8_target=0.0", "0", "4"]
+    assert lines[3].split() == ["1", "popsize=8_target=1.0", "1", "5", "✓"]   # done
+    assert lines[5].split() == ["3", "popsize=16_target=1.0", "3", "7", "✓"]
+    assert "task ids: 0-7" in text
+    assert "realax run configs/es/ids.yml --combo 0-3 --seeds 0-1" in text
+
+    text = ids(path, seeds="0-4", where=["popsize=16", "task.target=1.0"])
+    assert "task ids: 3,7,11,15,19" in text
+    assert "realax submit configs/es/ids.yml --combos 3 --seeds 0-4" in text
+    assert ids(path, seeds=2, where=["popsize=16", "target=0.0"]).endswith("--task-id 10")   # 2 * 4 + 2
+    with pytest.raises(ValueError, match="not a swept entry"):
+        ids(path, where=["width=3"])
+
+
+def test_utils_ids_includes_and_cli(project):
+    write_block(project, "blocks/trainers/cma.yml", {"which": "es", "strategy": "CMA_ES", "popsize": 8})
+    write_block(project, "blocks/trainers/snes.yml", {"which": "es", "strategy": "SNES", "popsize": 8})
+    path = write_config(project, "es/ids_inc", {**ES_CONFIG, "sweep_on": {
+        "trainer": ["blocks/trainers/cma.yml", "blocks/trainers/snes.yml"]}})
+    out = _cli(project, "utils", "ids", str(path), "--seeds", "0-2", "--where", "trainer=snes")
+    assert out.returncode == 0, out.stderr
+    assert "task ids: 1,3,5" in out.stdout
+    out = _cli(project, "utils", "ids", str(path), "--where", "trainer=nope")
+    assert out.returncode == 0 and "0 run(s)" in out.stdout
+
+
+def test_cli_does_not_import_jax_for_utils():
+    code = "import sys, realax.experiment.cli, realax.experiment.utils; print('jax' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip() == "False", out.stderr
+
+
+# ---------------------------------------------------------------------------
+# interventions
+# ---------------------------------------------------------------------------
+
+def test_interventions_from_config(project):
+    config = {**ES_CONFIG, "trainer": {**ES_CONFIG["trainer"], "strategy": "Open_ES"},
+              "interventions": [{"which": "shrink", "factor": 0.0}]}
+    path = write_config(project, "es/intervened", config)
+    state = rxe.run_experiment(path, verbose=False)[(0, 0)]
+    assert int(state.intervention_states[0]) == 20
+    np.testing.assert_allclose(state.train_state.mean, 0.)   # the mean is reset after each step
+    run = rxe.load_run(project / "data/es/intervened/seed_0")
+    assert int(run.load_checkpoint(10).intervention_states[0]) == 10
+    np.testing.assert_allclose(run.solution(), 0.)
+    # resume: the intervention states come back from the checkpoint
+    (run.dir / "ckpts" / "step-20.eqx").unlink()
+    (run.dir / "status.yaml").unlink()
+    state = rxe.run_experiment(path, verbose=False)[(0, 0)]
+    assert int(state.intervention_states[0]) == 20
+
+
+def test_interventions_config_errors(project):
+    for bad in ({"which": "shrink"}, [{"factor": 1.0}], [{"which": "nope"}]):
+        with pytest.raises(ValueError):
+            rxe.plan(write_config(project, "es/bad_iv", {**ES_CONFIG, "interventions": bad}))

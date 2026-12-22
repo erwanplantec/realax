@@ -25,22 +25,11 @@ from typing import Any
 
 from .config import parse_seeds
 from .sweep import combo_seed_to_task
+from .utils import compress
 
 DEFAULT_OPTIONS = {"gpus": 1, "cpus-per-task": 8, "mem": "32G", "time": "04:00:00", "requeue": True}
 DEFAULT_SETUP = ["uv sync --locked"]
 DEFAULT_COMMAND = "uv run --locked realax"
-
-
-def compress(ids: list[int]) -> str:
-    """[0,1,2,5,7,8] -> '0-2,5,7-8' (SLURM --array syntax)."""
-    out, start = [], None
-    for i, x in enumerate(ids):
-        if start is None:
-            start = x
-        if i + 1 == len(ids) or ids[i + 1] != x + 1:
-            out.append(f"{start}-{x}" if x != start else str(x))
-            start = None
-    return ",".join(out)
 
 
 def queued_tasks() -> int:

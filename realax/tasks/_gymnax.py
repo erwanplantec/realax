@@ -25,7 +25,7 @@ class GymnaxTask(EnvTask):
 		"""
 		Args:
 		    env: name of a gymnax environment (gymnax.make) or an env following gymnax API
-		    model_factory: params -> policy (realax.tasks.Policy)
+		    model_factory: params -> policy (realax.models.Policy)
 		    env_params: env params (default: those of gymnax.make or env.default_params)
 		    max_steps: episode length limit (default: env_params.max_steps_in_episode)
 		    record_fn: Transition -> data kept for every step (see EnvTask)
