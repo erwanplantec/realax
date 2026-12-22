@@ -38,3 +38,21 @@ def test_qd_fills_repertoire():
 	filled = lambda s: int(jnp.sum(s.repertoire.fitnesses > -jnp.inf))
 	assert filled(state) > filled(state0)
 	assert data["metrics"]["bd"].shape == (20, 32, 2)
+
+
+def test_train_states_count_steps(x0):
+	"""TrainState subclasses: `step` is incremented by BaseTrainer in every loop and chunk."""
+	from flax import struct
+	assert issubclass(rx.OptaxState, rx.TrainState) and issubclass(rx.QDState, rx.TrainState)
+	trainer = rx.OptaxTrainer(7, "adam", lambda k: x0, sphere, learning_rate=0.1, progress_bar=False)
+	s0 = trainer.initialize(jr.key(0))
+	assert isinstance(s0, struct.PyTreeNode) and int(s0.step) == 0
+	assert int(trainer.train(s0, jr.key(1))[0].step) == 7
+	assert int(trainer.train_(s0, jr.key(1)).step) == 7
+	assert int(trainer.train__(s0, jr.key(1)).step) == 7
+	s, metrics = trainer.train_chunk(s0, jr.key(1), 0, 3)
+	s, metrics = trainer.train_chunk(s, jr.key(1), 3, 4)
+	assert int(s.step) == 7 and metrics["loss"].shape == (4,)
+	assert int(rx.OptaxState(x0, None, 0., x0).step) == 0   # subclass fields positional, `step` keyword-only
+	with __import__("pytest").raises(TypeError):
+		rx.OptaxState(x0, None, 0., x0, 3)

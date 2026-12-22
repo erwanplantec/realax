@@ -124,9 +124,24 @@ params, final_state, data = rx.optimize(
 
 # Tasks
 
-realax provides some wrappers for rl environments for them to be used with realax trainers. So far we have wrappers for gymnax environments with `GymnaxTask` and brax envs with `BraxTask`.
-An example optimizing an mlp in a brax environment is given in `examples/es_brax.py`. As for trainers, envs to be used can be specified with a string corresponding to one of brax/gymnax envs. However, an instance of an environment can also be passed so one can easily use custom environments following one of brax or gymnax apis.
-Policies to be optimized on these tasks implement `__call__(obs, policy_state, key) -> (action, policy_state)` and `initialize(key) -> policy_state`, like `realax.MLPPolicy`.
+Tasks and policies follow the base classes of `realax.tasks` (trainers accept any callable with the same signature, the base classes add shared routines and make the contract explicit):
+
+| class | signature |
+|---|---|
+| `Task` | `task(params, key, data=None) -> (fitness, info)`; `task.evaluate(params, key, reps=5)`, `task.evaluate_population(pop, key)` |
+| `QDTask` | `task(params, key, data=None) -> (fitness, descriptors, info)`, with `descriptor_dim / _min / _max` (used by `QDTrainer` as default grid bounds) |
+| `Policy` | `policy(obs, state, key) -> (action, state)`, `policy.initialize(key) -> state` |
+| `EnvTask` | a `Task` rolling out `model_factory(params)` (a `Policy`) in an environment for at most `max_steps` steps |
+
+```python
+class Sphere(rx.Task):
+	def __call__(self, params, key, data=None):
+		return jnp.sum(params ** 2), {}
+```
+
+`EnvTask` implements the rollout once (one `lax.scan`; env and policy states frozen at the end of the episode); an environment only adapts `env_reset(key, data) -> (obs, env_state)` and `env_step(key, env_state, action, data) -> (obs, env_state, reward, done)`, and can override `fitness(rollout)` (default: sum of rewards) and `info(rollout)` (default: episode length). Per-step data is only kept when asked, with `record_fn(transition)` (e.g. `record_fn=lambda t: t.obs`), so evaluating populations does not store whole trajectories. `task.rollout(params, key)` returns the `Rollout` (final states, total reward, length, trajectory).
+
+Wrappers: `BraxTask`, `GymnaxTask` (`data`, if given, replaces the env params) and `KheperaxTask` (`info["descriptors"]` = final position; `task.qd()` is its `QDTask` version). Environments are given by name or as instances following the brax / gymnax APIs. `MultiTask` sums several tasks, `AsQDTask(task, descriptor_dim, ...)` turns a task with descriptors in its info into a `QDTask`, `MetaEvoTask` evolves with an inner ES. `realax.MLPPolicy` is a ready-made `Policy`.
 
 # Experiments
 
@@ -170,6 +185,16 @@ uv run realax run configs/es/rastrigin.yml --smoke         # 2 steps of every co
 uv run realax submit configs/es/rastrigin.yml --seeds 0-4  # SLURM job array (settings in [tool.realax.slurm])
 ```
 
+Blocks of config can live in their own files: any string ending in `.yml` / `.yaml` is replaced by the content of that file (paths relative to `configs/`, or to the including file with `./` and `../`; includes can include). This allows sweeping over whole blocks:
+
+```yaml
+policy: blocks/policies/vector10.yml
+sweep_on:
+  trainer: [blocks/trainers/cma_es.yml, blocks/trainers/snes.yml]   # combos trainer=cma_es, trainer=snes
+```
+
+`--set` overrides reach into included blocks (`--set policy.value=1.5`). The `config.yaml` of each run holds the resolved config, so editing a block changes the config of the runs using it (resuming them is refused).
+
 Runs are written to `data/es/rastrigin/<combo>/seed_<N>/`: `config.yaml` (resolved config), `git.yaml` and `git.diff` (provenance), `metrics.jsonl` (the trainer's metrics, one row per step), `ckpts/step-<S>.eqx` and `status.yaml`. Training runs in jitted chunks; metrics and checkpoints are written between chunks. Read runs back with
 
 ```python
@@ -184,7 +209,6 @@ Built-in components: policies `array`, `mlp`; tasks `brax`, `gymnax`, `kheperax`
 # TODO:
 - utilities for easily using non-jittable functions (uncompiled training/env loops, callback utilities)
 - Jumanji wrapper
-- Fix the data collection issues for brax tasks
 - RL trainers (`realax.training.rl`: PPO, DDPG) are not ported to the current library versions yet
 
 

@@ -1,3 +1,5 @@
+from .base import AsQDTask, EnvTask, MultiTask, Policy, QDTask, Rollout, Task, Transition
+
 # optional backends: only a missing dependency is ignored
 try:
 	from ._brax import BraxTask
@@ -12,6 +14,7 @@ try:
 except ImportError:
 	pass
 from .utils import MultiTaskAggregator
+from ._metaevo import MetaEvoTask
 
 def make(env: str, *args, **kwargs):
 	"""Make a task given by env name, trying brax, gymnax then kheperax.

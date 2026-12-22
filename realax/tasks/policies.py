@@ -1,9 +1,9 @@
 """Policies for the environment tasks (BraxTask, GymnaxTask, KheperaxTask).
 
-A policy is an equinox module with
+Policies subclass realax.tasks.Policy:
     __call__(obs, policy_state, key) -> (action, policy_state)
     initialize(key) -> policy_state
-Only its array leaves are optimized: tasks rebuild it with model_factory(params).
+Only their array leaves are optimized: tasks rebuild them with model_factory(params).
 """
 from typing import Callable, Optional
 
@@ -12,6 +12,8 @@ import equinox.nn as nn
 import jax
 import jax.nn as jnn
 import jax.numpy as jnp
+
+from .base import Policy
 
 ACTIVATIONS: dict[str, Callable] = {
 	"identity": lambda x: x,
@@ -23,7 +25,7 @@ ACTIVATIONS: dict[str, Callable] = {
 }
 
 
-class MLPPolicy(eqx.Module):
+class MLPPolicy(Policy):
 	"""Stateless MLP policy. Discrete action spaces: action = argmax of the outputs."""
 	#-------------------------------------------------------------------
 	mlp: nn.MLP

@@ -299,3 +299,70 @@ def test_submit_dry_run(project, capsys):
     assert not (project / "logs").exists()
     cmds = submit(path, seeds="0-2", per_gpu=4, dry_run=True)
     assert "--array=0-1" in cmds[0] and any("REALAX_TASK_IDS=0:1:2:3:4:5" in c for c in cmds[0])
+
+
+# ---------------------------------------------------------------------------
+# Includes
+# ---------------------------------------------------------------------------
+
+def write_block(project, rel, content):
+    path = project / "configs" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False))
+    return path
+
+
+def test_includes_resolved(project):
+    write_block(project, "blocks/trainers/cma.yml", {"which": "es", "strategy": "CMA_ES", "popsize": 8,
+                                                     "maximize": False, "es_kws": "./cma_kws.yml"})
+    write_block(project, "blocks/trainers/cma_kws.yml", {})   # nested, relative to the including file
+    write_block(project, "blocks/policies/four.yml", {"which": "array", "shape": [4], "init": "constant", "value": 2.0})
+    config = {**ES_CONFIG, "policy": "blocks/policies/four.yml", "trainer": "blocks/trainers/cma.yml"}
+    path = write_config(project, "inc/basic", config)
+    p = rxe.plan(path, overrides=["policy.value=1.5"])   # overrides reach into included blocks
+    (_, resolved, _), = p.combos
+    assert resolved["trainer"] == {"which": "es", "strategy": "CMA_ES", "popsize": 8, "maximize": False, "es_kws": {}}
+    assert resolved["policy"]["value"] == 1.5
+    rxe.run_experiment(path, verbose=False)
+    saved = yaml.safe_load((project / "data/inc/basic/seed_0/config.yaml").read_text())
+    assert saved["policy"]["which"] == "array" and saved["trainer"]["strategy"] == "CMA_ES"   # resolved in the run
+
+
+def test_sweep_over_included_blocks(project):
+    write_block(project, "blocks/trainers/cma.yml", {"which": "es", "strategy": "CMA_ES", "popsize": 8, "maximize": False})
+    write_block(project, "blocks/trainers/snes.yml", {"which": "es", "strategy": "SNES", "popsize": 8, "maximize": False})
+    config = {**ES_CONFIG, "train_steps": 4, "checkpoints": {"every": 2},
+              "sweep_on": {"trainer": ["blocks/trainers/cma.yml", "blocks/trainers/snes.yml"]},
+              "sweep_exclude": [{"trainer": "blocks/trainers/snes.yml"}]}
+    p = rxe.plan(write_config(project, "inc/sweep", config))
+    assert [n for n, _, _ in p.combos] == ["trainer=cma"]
+    config.pop("sweep_exclude")
+    path = write_config(project, "inc/sweep", config)
+    p = rxe.plan(path)
+    assert [(n, c["trainer"]["strategy"], prm) for n, c, prm in p.combos] == [
+        ("trainer=cma", "CMA_ES", {"trainer": "blocks/trainers/cma.yml"}),
+        ("trainer=snes", "SNES", {"trainer": "blocks/trainers/snes.yml"})]
+    rxe.run_experiment(path, verbose=False)
+    assert (project / "data/inc/sweep/trainer=snes/seed_0/ckpts/step-4.eqx").exists()
+    # editing an included block changes the config of its runs
+    write_block(project, "blocks/trainers/snes.yml", {"which": "es", "strategy": "SNES", "popsize": 16, "maximize": False})
+    with pytest.raises(rxe.ConfigChanged, match="trainer"):
+        rxe.run_experiment(path, combo=1, verbose=False)
+
+
+def test_include_name_clash_uses_paths(project):
+    write_block(project, "blocks/a/es.yml", {"which": "es", "strategy": "CMA_ES", "popsize": 8})
+    write_block(project, "blocks/b/es.yml", {"which": "es", "strategy": "SNES", "popsize": 8})
+    path = write_config(project, "inc/clash", {**ES_CONFIG, "sweep_on": {"trainer": ["blocks/a/es.yml", "blocks/b/es.yml"]}})
+    assert [n for n, _, _ in rxe.plan(path).combos] == ["trainer=blocks-a-es", "trainer=blocks-b-es"]
+
+
+def test_include_errors(project):
+    path = write_config(project, "inc/missing", {**ES_CONFIG, "policy": "blocks/nope.yml"})
+    with pytest.raises(ValueError, match="not found"):
+        rxe.plan(path)
+    write_block(project, "blocks/loop_a.yml", {"x": "./loop_b.yml"})
+    write_block(project, "blocks/loop_b.yml", {"y": "./loop_a.yml"})
+    path = write_config(project, "inc/loop", {**ES_CONFIG, "policy": "blocks/loop_a.yml"})
+    with pytest.raises(ValueError, match="Circular include"):
+        rxe.plan(path)

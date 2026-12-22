@@ -1,0 +1,4 @@
+which: es
+strategy: SNES
+popsize: 128
+maximize: false

@@ -16,14 +16,14 @@ from jax.flatten_util import ravel_pytree
 from evosax.algorithms import algorithms as ALGORITHMS
 from evosax.algorithms.base import EvolutionaryAlgorithm
 from evosax.algorithms.population_based.base import PopulationBasedAlgorithm
-from typing import Any, Callable, Dict, Optional, TypeAlias, Union, Tuple
+from typing import Any, Callable, Dict, Optional, Union, Tuple
 from jaxtyping import Float, PyTree
 
-TrainState: TypeAlias = PyTree
-Params: TypeAlias = PyTree
-Data: TypeAlias = PyTree
-RandomKey: TypeAlias = jax.Array
-Task: TypeAlias = Callable[[Params, RandomKey, Data], Tuple[Float, Data]]
+type TrainState = PyTree
+type Params = PyTree
+type Data = PyTree
+type RandomKey = jax.Array
+type Task = Callable[[Params, RandomKey, Data], Tuple[Float, Data]]
 
 
 def create_strategy(name: str, popsize: int, solution: Params, **kwargs) -> EvolutionaryAlgorithm:

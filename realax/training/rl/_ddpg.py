@@ -1,6 +1,7 @@
-from ..base import BaseTrainer
+from ..base import BaseTrainer, TrainState as BaseTrainState
 
-from typing import NamedTuple, Callable, TypeAlias, Union, Optional, Tuple
+from typing import Callable, Union, Optional, Tuple
+from flax import struct
 from gymnax.environments.environment import Environment
 import jax
 import jax.nn as jnn
@@ -18,7 +19,7 @@ from equinox import filter_jit as jit, filter_vmap as vmap
 import abc
 
 
-Transition: TypeAlias = Tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
+type Transition = Tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
 
 class Actor(eqx.Module):
 	#-------------------------------------------------------------------
@@ -42,9 +43,9 @@ class Critic(eqx.Module):
 	def __call__(self, obs, action):
 		return self.mlp(jnp.concatenate([obs, action]))
 
-class ReplayBuffer(NamedTuple):
+class ReplayBuffer(struct.PyTreeNode):
 	# ---
-	max_size: int
+	max_size: int = struct.field(pytree_node=False)
 	counter: Int
 	# ---
 	obs: jax.Array
@@ -57,7 +58,7 @@ class ReplayBuffer(NamedTuple):
 		obs, actions, next_obs, rewards, dones = jax.tree.map(lambda x: x.reshape((-1,*x.shape[2:])), transitions)
 		n = obs.shape[0]
 		ids = (jnp.arange(n)+self.counter) % self.max_size
-		return self._replace(
+		return self.replace(
 			obs = self.obs.at[ids].set(obs),
 			actions = self.actions.at[ids].set(actions),
 			next_obs = self.next_obs.at[ids].set(next_obs),
@@ -65,22 +66,22 @@ class ReplayBuffer(NamedTuple):
 			dones = self.dones.at[ids].set(dones),
 			counter = self.counter+n)
 
-class Config(NamedTuple):
-	env: str="Pendulum-v1"
-	n_envs: int=8
-	n_steps: int=4
-	train_steps: int=1_000_000
-	warmup_steps: int=1_000
-	lr_actor: float=1e-4
-	lr_critic: float=1e-3
-	gamma: float=0.99
-	tau: float=0.001
-	replay_buffer_size: int=100_000
-	batch_size: int=64
-	max_grad_norm: float=0.5
-	
+class Config(struct.PyTreeNode):
+	"""Hyperparameters (static fields)."""
+	env: str = struct.field(pytree_node=False, default="Pendulum-v1")
+	n_envs: int = struct.field(pytree_node=False, default=8)
+	n_steps: int = struct.field(pytree_node=False, default=4)
+	train_steps: int = struct.field(pytree_node=False, default=1_000_000)
+	warmup_steps: int = struct.field(pytree_node=False, default=1_000)
+	lr_actor: float = struct.field(pytree_node=False, default=1e-4)
+	lr_critic: float = struct.field(pytree_node=False, default=1e-3)
+	gamma: float = struct.field(pytree_node=False, default=0.99)
+	tau: float = struct.field(pytree_node=False, default=0.001)
+	replay_buffer_size: int = struct.field(pytree_node=False, default=100_000)
+	batch_size: int = struct.field(pytree_node=False, default=64)
+	max_grad_norm: float = struct.field(pytree_node=False, default=0.5)
 
-class TrainState(NamedTuple):
+class TrainState(BaseTrainState):
 	# ---
 	actor_prms: PyTree
 	critic_prms: PyTree
@@ -149,7 +150,7 @@ class DDPG(BaseTrainer):
 		# Warmup: fill replay buffer
 		train_state, transitions = jax.lax.scan(partial(self.env_step, warmup=True), train_state, jr.split(key_wrmp, self.cfg.warmup_steps))
 		replay_buffer = replay_buffer.add(transitions)
-		train_state = train_state._replace(replay_buffer=replay_buffer)
+		train_state = train_state.replace(replay_buffer=replay_buffer)
 
 		return train_state
 	
@@ -165,7 +166,7 @@ class DDPG(BaseTrainer):
 		# 2. Sample_batch
 		key, _key = jr.split(key)
 		batch = self.sample_batch(replay_buffer, _key)
-		train_state = train_state._replace(replay_buffer=replay_buffer)
+		train_state = train_state.replace(replay_buffer=replay_buffer)
 		# 3. Update critic
 		train_state, critic_loss = self.update_critic(train_state, batch)
 		# 4. Update actor
@@ -196,7 +197,7 @@ class DDPG(BaseTrainer):
 
 		transition = (obs, action, next_obs, reward, done)
 
-		return train_state._replace(obs=next_obs, env_state=env_state, done=done), transition #type:ignore
+		return train_state.replace(obs=next_obs, env_state=env_state, done=done), transition #type:ignore
 	
 	#-------------------------------------------------------------------
 	
@@ -215,7 +216,7 @@ class DDPG(BaseTrainer):
 			grads, train_state.opt_state_actor, train_state.actor_prms
 		)
 		prms = optax.apply_updates(train_state.actor_prms, updates)
-		return train_state._replace(opt_state_actor=opt_state, actor_prms=prms), loss
+		return train_state.replace(opt_state_actor=opt_state, actor_prms=prms), loss
 
 	#-------------------------------------------------------------------
 	
@@ -241,7 +242,7 @@ class DDPG(BaseTrainer):
 			grads, train_state.opt_state_critic, train_state.critic_prms
 		)
 		prms = optax.apply_updates(train_state.critic_prms, updates)
-		return train_state._replace(opt_state_critic=opt_state, critic_prms=prms), loss
+		return train_state.replace(opt_state_critic=opt_state, critic_prms=prms), loss
 	
 	#-------------------------------------------------------------------
 	
@@ -250,7 +251,7 @@ class DDPG(BaseTrainer):
 		update_fn = lambda a, b: tau * a + (1-tau)*b
 		target_critic = jax.tree.map(update_fn, train_state.critic_prms, train_state.target_critic_prms)
 		target_actor = jax.tree.map(update_fn, train_state.actor_prms, train_state.target_actor_prms)
-		return train_state._replace(target_actor_prms=target_actor, target_critic_prms=target_critic)
+		return train_state.replace(target_actor_prms=target_actor, target_critic_prms=target_critic)
 	
 	#-------------------------------------------------------------------
 	

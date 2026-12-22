@@ -1,0 +1,5 @@
+which: es
+strategy: SimpleGA
+popsize: 128
+maximize: false
+init_std: 1.0

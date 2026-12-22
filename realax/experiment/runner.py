@@ -17,9 +17,10 @@ from typing import Any, Callable
 
 import yaml
 
-from .config import RESOLVED_KEYS, apply_overrides, check_config, load_config, parse_seeds, section
+from .config import (RESOLVED_KEYS, apply_overrides, check_config, load_config, parse_seeds,
+                     resolve_includes, section)
 from .project import Project, find_project
-from .sweep import expand, task_to_combo_seed
+from .sweep import EXCLUDE_KEY, SWEEP_KEY, expand, task_to_combo_seed
 
 SMOKE_STEPS = 2
 
@@ -167,10 +168,14 @@ def plan(config_path: str | Path, seeds: Any = None, combo: int | None = None, t
     config_path = Path(config_path).resolve()
     project = find_project(config_path)
     project.import_components(list(imports))
-    base = apply_overrides(load_config(config_path), list(overrides))
+    configs_dir, here = project.configs.resolve(), config_path.parent
+    # includes outside the sweep first (overrides can then reach into included blocks); the swept
+    # ones (and those set by overrides) once the sweep is expanded
+    base = resolve_includes(load_config(config_path), configs_dir, here, skip=(SWEEP_KEY, EXCLUDE_KEY))
+    base = apply_overrides(base, list(overrides))
     if set(base) & RESOLVED_KEYS:
         raise ValueError(f"{sorted(set(base) & RESOLVED_KEYS)} are set by the runner; use seeds / `sweep_on`.")
-    combos = expand(base)
+    combos = [(name, resolve_includes(config, configs_dir, here), params) for name, config, params in expand(base)]
     for _, config, _ in combos:
         check_config(config, project.extra_keys)
     n = len(combos)

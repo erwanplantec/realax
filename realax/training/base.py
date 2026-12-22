@@ -13,12 +13,33 @@ import jax
 import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx
-from typing import Callable, Dict, Optional, Tuple, Any, TypeAlias
+from flax import struct
+from typing import Callable, Dict, Optional, Tuple, Any
 from jaxtyping import PyTree
 
-Data: TypeAlias = PyTree[...]
-TrainState: TypeAlias = PyTree[...]
-Metrics: TypeAlias = Dict[str, jax.Array]
+type Data = PyTree[...]
+type Metrics = Dict[str, jax.Array]
+
+
+class TrainState(struct.PyTreeNode, kw_only=True):
+	"""Base class of realax train states (flax PyTreeNode: an immutable dataclass and a pytree;
+	update with `state.replace(field=value)`).
+
+	`step` is the number of training steps done. BaseTrainer increments it after each train_step,
+	so trainers must not. It is keyword-only with a default, so subclasses can declare fields
+	without defaults:
+
+	    class QDState(TrainState):
+	        repertoire: MapElitesRepertoire
+	        emitter_state: EmitterState | None
+
+	    QDState(repertoire=..., emitter_state=...)   # step = 0
+
+	Static (non-array) fields: `name: int = struct.field(pytree_node=False)`.
+	States of wrapped libraries (e.g. evosax states, used by EvosaxTrainer) are not TrainStates
+	and keep their own counters.
+	"""
+	step: jax.Array = struct.field(default_factory=lambda: jnp.zeros((), jnp.int32))
 
 
 class BaseTrainer:
@@ -60,6 +81,15 @@ class BaseTrainer:
 
 	#-------------------------------------------------------------------
 
+	def _train_step(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->Tuple[TrainState, Any]:
+		"""train_step + step counter of TrainState states (used by every loop)."""
+		state, step_data = self.train_step(state, key, data)
+		if isinstance(state, TrainState):
+			state = state.replace(step=state.step + 1)
+		return state, step_data
+
+	#-------------------------------------------------------------------
+
 	def metrics(self, state: TrainState, step_data: Data) -> Metrics:
 		"""default_metrics + metrics_fn (if given)."""
 		out = dict(self.default_metrics(state, step_data))
@@ -77,7 +107,7 @@ class BaseTrainer:
 		({"states": ..., "metrics": ...}): memory heavy, see train_ for a lighter loop.
 		"""
 		def _step(s, i):
-			s, step_data = self.train_step(s, jr.fold_in(key, i), data)
+			s, step_data = self._train_step(s, jr.fold_in(key, i), data)
 			return s, {"states": s, "metrics": step_data}
 
 		if self.progress_bar:
@@ -90,7 +120,7 @@ class BaseTrainer:
 	def train_(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->TrainState:
 		"""Training with lax.fori_loop: returns the final state only."""
 		def _step(i, s):
-			s, _ = self.train_step(s, jr.fold_in(key, i), data)
+			s, _ = self._train_step(s, jr.fold_in(key, i), data)
 			return s
 
 		if self.progress_bar:
@@ -105,7 +135,7 @@ class BaseTrainer:
 		Training with a python for loop over a jitted train step: lighter compilation, host code
 		can run between steps.
 		"""
-		step_fn = eqx.filter_jit(lambda s, k, d: self.train_step(s, k, d)[0])
+		step_fn = eqx.filter_jit(lambda s, k, d: self._train_step(s, k, d)[0])
 		steps = range(self.train_steps)
 		if self.progress_bar:
 			from tqdm import tqdm
@@ -126,7 +156,7 @@ class BaseTrainer:
 		if self._chunk_fn is None:
 			def chunk(state, key, start, n, data):
 				def _step(s, i):
-					s, step_data = self.train_step(s, jr.fold_in(key, i), data)
+					s, step_data = self._train_step(s, jr.fold_in(key, i), data)
 					return s, self.metrics(s, step_data)
 				return jax.lax.scan(_step, state, start + jnp.arange(n))
 			self._chunk_fn = jax.jit(chunk, static_argnums=(3,))

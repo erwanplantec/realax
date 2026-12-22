@@ -3,12 +3,12 @@ import jax.numpy as jnp
 import jax.random as jr
 import jax.nn as jnn
 import evosax as ex
-from typing import Optional, TypeAlias, Union
+from typing import Optional, Union
 import chex
 from flax import struct
 from jaxtyping import PyTree
 
-EvoParams: TypeAlias=PyTree
+type EvoParams = PyTree
 
 @struct.dataclass
 class EvoState:

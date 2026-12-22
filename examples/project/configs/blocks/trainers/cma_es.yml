@@ -1,0 +1,4 @@
+which: es
+strategy: CMA_ES
+popsize: 64
+maximize: false

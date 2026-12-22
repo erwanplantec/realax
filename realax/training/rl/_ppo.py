@@ -1,7 +1,7 @@
 #-------------------------------------------------------------------
 from ...tasks._gymnax import GymnaxTask
 from ...tasks._brax import BraxTask
-from ..base import BaseTrainer
+from ..base import BaseTrainer, TrainState as BaseTrainState
 
 from gymnax.environments.environment import Environment
 import jax
@@ -19,27 +19,29 @@ import distrax
 from equinox import filter_jit as jit, filter_vmap as vmap
 #-------------------------------------------------------------------
 from jaxtyping import PyTree
-from typing import NamedTuple, Callable, TypeAlias, Union, Optional, Tuple, Any
-Data: TypeAlias=PyTree
+from typing import Callable, Union, Optional, Tuple, Any
+from flax import struct
+type Data = PyTree
 #-------------------------------------------------------------------
 
 
-class Config(NamedTuple):
-    lr: float=5e-4
-    gamma: float=0.99
-    num_envs: int=4
-    num_steps: int=128
-    total_timesteps: int=int(5e5)
-    update_epochs: int=4
-    num_minibatches: int=4
-    gae_lambda: float=0.95
-    clip_eps: float=0.2
-    ent_coef: float=0.0000
-    vf_coef: float=0.5
-    max_grad_norm: float=0.5
-    env_name: str="CartPole-v1"
-    anneal_lr: bool=False
-    debug: bool=True
+class Config(struct.PyTreeNode):
+    """Hyperparameters (static fields)."""
+    lr: float = struct.field(pytree_node=False, default=5e-4)
+    gamma: float = struct.field(pytree_node=False, default=0.99)
+    num_envs: int = struct.field(pytree_node=False, default=4)
+    num_steps: int = struct.field(pytree_node=False, default=128)
+    total_timesteps: int = struct.field(pytree_node=False, default=int(5e5))
+    update_epochs: int = struct.field(pytree_node=False, default=4)
+    num_minibatches: int = struct.field(pytree_node=False, default=4)
+    gae_lambda: float = struct.field(pytree_node=False, default=0.95)
+    clip_eps: float = struct.field(pytree_node=False, default=0.2)
+    ent_coef: float = struct.field(pytree_node=False, default=0.0000)
+    vf_coef: float = struct.field(pytree_node=False, default=0.5)
+    max_grad_norm: float = struct.field(pytree_node=False, default=0.5)
+    env_name: str = struct.field(pytree_node=False, default="CartPole-v1")
+    anneal_lr: bool = struct.field(pytree_node=False, default=False)
+    debug: bool = struct.field(pytree_node=False, default=True)
 
     @property
     def num_updates(self):
@@ -49,7 +51,7 @@ class Config(NamedTuple):
         return self.num_envs * self.num_steps // self.num_minibatches
 
 
-class LogEnvState(NamedTuple):
+class LogEnvState(struct.PyTreeNode):
     env_state: gx.environments.environment.EnvState
     episode_returns: float
     episode_lengths: int
@@ -112,7 +114,7 @@ class LogWrapper(GymnaxWrapper):
         return obs, state, reward, done, info
 
 
-class Transition(NamedTuple):
+class Transition(struct.PyTreeNode):
     done: jax.Array
     obs: jax.Array
     value: jax.Array
@@ -121,13 +123,12 @@ class Transition(NamedTuple):
     log_prob: jax.Array
     info: PyTree
 
-class TrainState(NamedTuple):
+class TrainState(BaseTrainState):
     params: PyTree
     opt_state: PyTree
     obs: jax.Array
     env_states: jax.Array
     dones: jax.Array
-    step: int
 
 
 class PPO(BaseTrainer):
@@ -219,7 +220,7 @@ class PPO(BaseTrainer):
         eval_score = jnp.mean(eval_score)
 
         return (
-            state._replace(obs=last_obs, env_states=last_env_states, dones=last_dones),
+            state.replace(obs=last_obs, env_states=last_env_states, dones=last_dones),
             dict(loss=losses, eval=eval_score)
         )
     #-------------------------------------------------------------------
@@ -290,7 +291,6 @@ class PPO(BaseTrainer):
         return TrainState(
             params=params, 
             opt_state=opt_state, 
-            step=0,
             env_states=env_state, 
             obs=obs, 
             dones=jnp.zeros((self.cfg.num_envs,), dtype=bool))
@@ -300,7 +300,7 @@ class PPO(BaseTrainer):
             grads, train_state.opt_state, train_state.params
         )
         new_params = optax.apply_updates(train_state.params, updates)
-        return train_state._replace(params=new_params, opt_state=new_opt_state, step=train_state.step+1)
+        return train_state.replace(params=new_params, opt_state=new_opt_state)
     #-------------------------------------------------------------------
 
 

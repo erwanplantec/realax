@@ -15,6 +15,17 @@ One config file = one experiment (every sweep combo x every seed). Top-level key
 Plus the sections of project registries and the project's `extra_keys`. `seed`, `sweep` and
 `slurm` are written by the runner into the config.yaml of each run.
 
+Includes: any string value ending in .yml / .yaml is replaced by the content of that file
+(recursively), anywhere in the config, also in `sweep_on` values, so whole blocks can be swept:
+
+    policy: blocks/policies/mlp_small.yml
+    sweep_on:
+      policy: [blocks/policies/mlp_small.yml, blocks/policies/mlp_large.yml]
+
+Paths are relative to the project's configs folder, or to the including file when they start with
+./ or ../. The config.yaml of a run holds the resolved config: editing an included file changes the
+config of the runs that use it (resuming them is refused).
+
 No JAX import here.
 """
 import copy, re
@@ -51,12 +62,44 @@ DEFAULTS = {
 }
 
 
-def load_config(path: str | Path) -> dict[str, Any]:
+INCLUDE_SUFFIXES = (".yml", ".yaml")
+
+
+def _load_yaml(path: str | Path) -> Any:
     with open(path) as f:
-        config = yaml.load(f, Loader=_Loader)
+        return yaml.load(f, Loader=_Loader)
+
+
+def load_config(path: str | Path) -> dict[str, Any]:
+    config = _load_yaml(path)
     if not isinstance(config, dict):
         raise ValueError(f"{path}: a config must be a mapping, got {type(config).__name__}.")
     return config
+
+
+def is_include(value: Any) -> bool:
+    return isinstance(value, str) and value.endswith(INCLUDE_SUFFIXES)
+
+
+def resolve_includes(obj: Any, configs_dir: Path, here: Path, skip: tuple[str, ...] = (),
+                     _stack: tuple[Path, ...] = ()) -> Any:
+    """Replace every include (string ending in .yml / .yaml) by the content of its file, recursively.
+    `here`: folder of the file obj comes from (for ./ and ../ paths). `skip`: top-level keys left
+    untouched (sweep_on / sweep_exclude, resolved after the sweep is expanded)."""
+    if is_include(obj):
+        base = here if obj.startswith(("./", "../")) else configs_dir
+        path = (base / obj).resolve()
+        if not path.is_file():
+            raise ValueError(f"Included config file {obj!r} not found ({path}). Paths are relative to "
+                             f"{configs_dir}, or to the including file when they start with ./ or ../.")
+        if path in _stack:
+            raise ValueError(f"Circular include: {' -> '.join(str(p) for p in (*_stack, path))}.")
+        return resolve_includes(_load_yaml(path), configs_dir, path.parent, (), (*_stack, path))
+    if isinstance(obj, dict):
+        return {k: v if k in skip else resolve_includes(v, configs_dir, here, (), _stack) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [resolve_includes(v, configs_dir, here, (), _stack) for v in obj]
+    return obj
 
 
 def dump_config(config: dict[str, Any]) -> str:

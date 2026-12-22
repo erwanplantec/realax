@@ -4,25 +4,23 @@ Attributes:
     Data (TYPE): Description
     Params (TYPE): Description
 """
-from .base import BaseTrainer
+from .base import BaseTrainer, TrainState
 
 import jax
 import jax.numpy as jnp
 import optax
-from typing import Callable, Optional, Union, Tuple, NamedTuple
+from typing import Callable, Optional, Union, Tuple
 from jaxtyping import Float, PyTree
 
-Params = PyTree[...]
-Data = PyTree[...]
+type Params = PyTree[...]
+type Data = PyTree[...]
 
-class TrainState(NamedTuple):
-	"""Summary
-	"""
+class OptaxState(TrainState):
+	"""State of OptaxTrainer (step: number of optimizer updates done)."""
 	params: Params
 	opt_state: optax.OptState
-	epoch: int
 	best_loss: Float
-	best_params: Float
+	best_params: Params
 
 class OptaxTrainer(BaseTrainer):
 	
@@ -73,7 +71,7 @@ class OptaxTrainer(BaseTrainer):
 
 	#-------------------------------------------------------------------
 
-	def train_params(self, params: Params, key: jax.Array)->Tuple[TrainState, Data]:
+	def train_params(self, params: Params, key: jax.Array)->Tuple[OptaxState, Data]:
 		"""Summary
 		
 		Args:
@@ -81,24 +79,24 @@ class OptaxTrainer(BaseTrainer):
 		    key (jax.Array): Description
 		
 		Returns:
-		    Tuple[TrainState, Data]: Description
+		    Tuple[OptaxState, Data]: Description
 		"""
-		state = TrainState(params=params, opt_state=self.optimizer.init(params), epoch=0,
+		state = OptaxState(params=params, opt_state=self.optimizer.init(params),
 						   best_params=params, best_loss=jnp.inf)
 		return self.train(state, key) # type: ignore
 
 	#-------------------------------------------------------------------
 
-	def train_step(self, state: TrainState, key: jax.Array, data: Optional[PyTree]=None) -> Tuple[TrainState, Data]:
+	def train_step(self, state: OptaxState, key: jax.Array, data: Optional[PyTree]=None) -> Tuple[OptaxState, Data]:
 		"""Summary
 		
 		Args:
-		    state (TrainState): Description
+		    state (OptaxState): Description
 		    key (jax.Array): Description
 		    data (Optional[PyTree], optional): Description
 		
 		Returns:
-		    Tuple[TrainState, Data]: Description
+		    Tuple[OptaxState, Data]: Description
 		"""
 		[loss, eval_data], grads = jax.value_and_grad(self.loss_fn, has_aux=True)(state.params, key)
 		updates, opt_state = self.optimizer.update(grads, state.opt_state, state.params)
@@ -106,28 +104,28 @@ class OptaxTrainer(BaseTrainer):
 		is_best = loss<state.best_loss
 		bl = jnp.where(is_best, loss, state.best_loss)
 		bp = jax.tree.map(lambda p, bp: jnp.where(is_best, p, bp), state.params, state.best_params)
-		return (TrainState(params=params, opt_state=opt_state, epoch=state.epoch+1, best_params=bp, best_loss=bl), 
+		return (state.replace(params=params, opt_state=opt_state, best_params=bp, best_loss=bl),
 				{"loss": loss, "eval_data": eval_data})
 
 	#-------------------------------------------------------------------
 
-	def default_metrics(self, state: TrainState, step_data: Data) -> dict:
+	def default_metrics(self, state: OptaxState, step_data: Data) -> dict:
 		return {"loss": step_data["loss"], "best_loss": state.best_loss}
 
 	#-------------------------------------------------------------------
 
-	def initialize(self, key: jax.Array) -> TrainState:
+	def initialize(self, key: jax.Array) -> OptaxState:
 		"""Summary
 		
 		Args:
 		    key (jax.Array): Description
 		
 		Returns:
-		    TrainState: Description
+		    OptaxState: Description
 		"""
 		init_params = self.initializer(key)
 		opt_state = self.optimizer.init(init_params)
-		return TrainState(params=init_params, opt_state=opt_state, epoch=0, 
+		return OptaxState(params=init_params, opt_state=opt_state,
 						  best_params=init_params, best_loss=jnp.inf)
 
 

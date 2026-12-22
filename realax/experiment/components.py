@@ -12,7 +12,8 @@ Build order (fixed):
 
 Built-in components:
     policies: array (a plain array), mlp (realax.tasks.MLPPolicy)
-    tasks:    brax, gymnax, kheperax (when their dependencies are installed)
+    tasks:    brax, gymnax, kheperax (`qd: true` for the QD version) (when their dependencies are
+              installed)
     trainers: es (EvosaxTrainer), qd (QDTrainer), grad (OptaxTrainer)
     emitters (qd trainer, `emitter:` section): mixing (qdax MixingEmitter: isoline variation and
               optional gaussian mutation)
@@ -134,8 +135,8 @@ try:
     from ..tasks._gymnax import GymnaxTask
 
     @TASKS.register("gymnax")
-    def gymnax_task(model_factory, env: str):
-        return GymnaxTask(env, model_factory)
+    def gymnax_task(model_factory, env: str, max_steps: int | None = None):
+        return GymnaxTask(env, model_factory, max_steps=max_steps)
 except ImportError:
     pass
 
@@ -144,9 +145,11 @@ try:
 
     @TASKS.register("kheperax")
     def kheperax_task(model_factory, maze: str = "standard", has_target: bool = False, max_steps: int = 250,
-                      config_kwargs: dict | None = None, robot_kwargs: dict | None = None):
-        return KheperaxTask(maze, has_target, max_steps, model_factory,
-                            config_kwargs=config_kwargs or {}, robot_kwargs=robot_kwargs or {})
+                      config_kwargs: dict | None = None, robot_kwargs: dict | None = None, qd: bool = False):
+        """qd: QD version, descriptors = final position (for the qd trainer)."""
+        task = KheperaxTask(maze, has_target, max_steps, model_factory,
+                            config_kwargs=config_kwargs, robot_kwargs=robot_kwargs)
+        return task.qd() if qd else task
 except ImportError:
     pass
 

@@ -64,22 +64,29 @@ def sweep_axes(config: dict[str, Any]) -> list[tuple[tuple[str, ...], list[Any]]
     return axes
 
 
-def _fmt(v: Any) -> str:
+_INCLUDE_SUFFIXES = (".yml", ".yaml")   # config includes (realax.experiment.config)
+
+
+def _fmt(v: Any, full_paths: bool = False) -> str:
     if isinstance(v, bool):
         return str(v).lower()
     if isinstance(v, (list, tuple)):
-        return "x".join(_fmt(x) for x in v)
+        return "x".join(_fmt(x, full_paths) for x in v)
+    if isinstance(v, str) and v.endswith(_INCLUDE_SUFFIXES):   # included file: its name, or its path
+        v = v.rsplit(".", 1)[0]
+        v = v.lstrip("./") if full_paths else v.rsplit("/", 1)[-1]
     return str(v).replace("/", "-")
 
 
-def combo_name(params: dict[tuple[str, ...], Any]) -> str:
+def combo_name(params: dict[tuple[str, ...], Any], full_paths: bool = False) -> str:
     """Folder name of a combo, e.g. 'lr=0.002_hidden_channels=8'. Uses the leaf key when it is
-    unique among the swept keys, the full dotted path otherwise."""
+    unique among the swept keys, the full dotted path otherwise. Included files are named by their
+    file name without extension (their path with full_paths)."""
     leaves = [p[-1] for p in params]
     parts = []
     for path, v in params.items():
         key = path[-1] if leaves.count(path[-1]) == 1 else ".".join(path)
-        parts.append(f"{key}={_fmt(v)}")
+        parts.append(f"{key}={_fmt(v, full_paths)}")
     return "_".join(parts)
 
 
@@ -114,14 +121,16 @@ def expand(config: dict[str, Any]) -> list[tuple[str | None, dict[str, Any], dic
                 d = d.setdefault(p, {})
             d[path[-1]] = copy.deepcopy(v)
             params[path] = v
-        combos.append((combo_name(params), cfg, {".".join(p): v for p, v in params.items()}))
+        combos.append((params, cfg))
 
     if not combos:
         raise ValueError(f"`{EXCLUDE_KEY}` removes every combo of the sweep.")
-    names = [n for n, _, _ in combos]
+    names = [combo_name(params) for params, _ in combos]
+    if len(set(names)) != len(names):   # e.g. two included files with the same name: use their paths
+        names = [combo_name(params, full_paths=True) for params, _ in combos]
     if len(set(names)) != len(names):
         raise ValueError(f"Sweep produces duplicate combo names: {names}")
-    return combos
+    return [(name, cfg, {".".join(p): v for p, v in params.items()}) for name, (params, cfg) in zip(names, combos)]
 
 
 def task_to_combo_seed(task_id: int, n_combos: int) -> tuple[int, int]:

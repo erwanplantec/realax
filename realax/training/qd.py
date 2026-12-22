@@ -5,7 +5,7 @@ task(params, key, data) -> (fitness, descriptors, info). Fitness is maximized by
 (qdax maximizes). Genotypes are stored flat in the repertoire (as needed by CMA emitters)
 and unraveled to the structure of params_like before evaluation.
 """
-from typing import Callable, TypeAlias, Tuple, Optional, NamedTuple
+from typing import Callable, Tuple, Optional
 
 import jax
 import jax.numpy as jnp
@@ -13,7 +13,7 @@ import jax.random as jr
 from jax.flatten_util import ravel_pytree
 from jaxtyping import Float, PyTree
 
-from .base import BaseTrainer
+from .base import BaseTrainer, TrainState
 from .utils import average_over_reps, make_population_eval
 
 from qdax.core.emitters.emitter import Emitter, EmitterState
@@ -22,17 +22,18 @@ from qdax.core.emitters.cma_opt_emitter import CMAOptimizingEmitter
 from qdax.core.containers.mapelites_repertoire import MapElitesRepertoire, compute_euclidean_centroids
 
 
-Params: TypeAlias = PyTree
-Data: TypeAlias = PyTree
-RandomKey: TypeAlias = jax.Array
-QDTask: TypeAlias = Callable[[Params, RandomKey, Optional[Data]], Tuple[Float, Float, Data]]
+type Params = PyTree
+type Data = PyTree
+type RandomKey = jax.Array
+type QDTask = Callable[[Params, RandomKey, Optional[Data]], Tuple[Float, Float, Data]]
 
 emitters = {
 	"cma_me": CMAImprovementEmitter,
 	"cma_me_opt": CMAOptimizingEmitter
 }
 
-class QDState(NamedTuple):
+class QDState(TrainState):
+	"""State of QDTrainer (step: number of emission steps done)."""
 	repertoire: MapElitesRepertoire
 	emitter_state: EmitterState | None
 
@@ -55,8 +56,8 @@ class QDTrainer(BaseTrainer):
 		train_steps: int,
 		params_like: Params,
 		grid_shape: Optional[tuple[int, ...]]=None,
-		bd_minval: Float=-1.,
-		bd_maxval: Float=1.,
+		bd_minval: Optional[Float]=None,
+		bd_maxval: Optional[Float]=None,
 		centroids: Optional[jax.Array]=None,
 		maximize: bool=True,
 		eval_reps: int=1,
@@ -73,8 +74,10 @@ class QDTrainer(BaseTrainer):
 		    params_like (Params): parameters pytree, center of the initial population
 		    grid_shape (Optional[tuple[int, ...]]): shape of a euclidean grid of centroids
 		    	(one of grid_shape or centroids must be given)
-		    bd_minval (Float): min descriptor value (grid centroids)
-		    bd_maxval (Float): max descriptor value (grid centroids)
+		    bd_minval (Float): min descriptor value (grid centroids); default: task.descriptor_min
+		    	for a realax QDTask, else -1
+		    bd_maxval (Float): max descriptor value (grid centroids); default: task.descriptor_max
+		    	for a realax QDTask, else 1
 		    centroids (Optional[jax.Array]): centroids of the repertoire
 		    maximize (bool): if fitness is maximized (default) or minimized
 		    eval_reps (int): evaluations per individual, fitness and descriptors are averaged
@@ -91,6 +94,11 @@ class QDTrainer(BaseTrainer):
 			assert centroids is not None, "one of grid_shape or centroids must be given"
 			self.centroids = centroids
 		else:
+			from ..tasks.base import QDTask as _QDTask
+			if bd_minval is None:
+				bd_minval = task.descriptor_min if isinstance(task, _QDTask) else -1.
+			if bd_maxval is None:
+				bd_maxval = task.descriptor_max if isinstance(task, _QDTask) else 1.
 			self.centroids = compute_euclidean_centroids(grid_shape, bd_minval, bd_maxval)
 
 		self.emitter = emitter
@@ -125,7 +133,7 @@ class QDTrainer(BaseTrainer):
 			descriptors=bd,
 			extra_scores=eval_data,
 		)
-		state = state._replace(repertoire=repertoire, emitter_state=emitter_state)
+		state = state.replace(repertoire=repertoire, emitter_state=emitter_state)
 		return state, dict(fitness=fitness, bd=bd, eval_data=eval_data)
 
 	#-------------------------------------------------------------------

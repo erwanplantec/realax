@@ -1,0 +1,5 @@
+# 10 parameters, all starting at 3
+which: array
+shape: [10]
+init: constant
+value: 3.0

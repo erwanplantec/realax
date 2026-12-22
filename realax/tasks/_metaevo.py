@@ -1,19 +1,31 @@
 import jax
 import jax.numpy as jnp
-from typing import Callable, Optional, Tuple, TypeAlias
+from typing import Callable, Optional, Tuple
 from jaxtyping import Float, PyTree
-from ..training import EvosaxTrainer
+from ..training.evo.es import EvosaxTrainer
+from .base import Task
 
 import equinox as eqx
 
 #-------------------------------------------------------------------
-InnerParams: TypeAlias = PyTree
-PRNGKey: TypeAlias = jax.Array
-Data: TypeAlias = PyTree
-InnerTask: TypeAlias = Callable[[InnerParams,PRNGKey,Data|None], Tuple[Float, Data]]
+type InnerParams = PyTree
+type PRNGKey = jax.Array
+type Data = PyTree
+type InnerTask = Callable[[InnerParams,PRNGKey,Data|None], Tuple[Float, Data]]
 #-------------------------------------------------------------------
 
-class MetaEvoTask:
+class MetaEvoTask(Task):
+	"""Fitness of outer params = performance of an inner ES evolving the inner params (outer and
+	inner params are combined with eqx.combine) on inner_task."""
+	#-------------------------------------------------------------------
+	inner_task: Callable
+	inner_prms_like: PyTree
+	inner_steps: int = eqx.field(static=True)
+	inner_pop: int = eqx.field(static=True)
+	inner_es: str = eqx.field(static=True)
+	gen_weights: str = eqx.field(static=True)
+	pop_aggr: str = eqx.field(static=True)
+	inner_eval_reps: int = eqx.field(static=True)
 	#-------------------------------------------------------------------
 	def __init__(
 		self, 

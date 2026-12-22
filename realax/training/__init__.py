@@ -1,11 +1,12 @@
 from warnings import warn
 from .evo import *
-from .grad import OptaxTrainer, optimize
+from .base import BaseTrainer, TrainState
+from .grad import OptaxState, OptaxTrainer, optimize
 try:
 	from .rl import *
 except ImportError as e:
 	warn(f"rl module cannot be imported (install realax[rl]): {e}")
 try:
-	from .qd import QDTrainer
+	from .qd import QDState, QDTrainer
 except ImportError as e:
 	warn(f"qd module cannot be imported (install realax[qd]): {e}")
