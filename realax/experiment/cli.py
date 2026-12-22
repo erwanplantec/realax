@@ -4,6 +4,7 @@
     realax submit <config> [--seeds 0-4] [--combos 1,3] [--set a.b=v ...] [--per-gpu K]
                            [--max-queued N] [--dry-run] [sbatch options as --option=value]
     realax utils ids <config> [--seeds 0-4] [--where key=value ...] [--set a.b=v ...]
+    realax ui [--project DIR] [--host 127.0.0.1] [--port 8000] [--no-browser]
 
 run:
   Runs every sweep combo x every seed of --seeds (default 0), one after the other. Finished runs
@@ -24,6 +25,11 @@ utils ids:
   --seeds "0-4"          seeds (columns, default 0)
   --where key=value ...  only the combos where a swept entry has this value (key: dotted path or
                          its last part, e.g. popsize=16; included files match by path or name)
+
+ui:
+  Web page of the project (of --project, default: the current folder): experiments, runs, metric
+  curves, notes (editable). Needs the ui extra (realax[ui]). On a cluster: run it on the login
+  node and forward the port (ssh -L 8000:localhost:8000 <host>).
 
 Output: <data>/<xx>/<cfg>/[<combo>/]seed_<N>/ (layout: realax.experiment.manager). The project
 (folders, modules registering its components) is read from the [tool.realax] table of the nearest
@@ -71,7 +77,20 @@ def main(argv: list[str] | None = None):
     ids.add_argument("--where", nargs="*", default=[], metavar="KEY=VALUE")
     ids.add_argument("--set", dest="overrides", nargs="*", default=[], metavar="KEY=VALUE")
 
+    web = sub.add_parser("ui", help="web interface of the project (experiments, curves, notes)")
+    web.add_argument("--project", type=Path, default=None, help="project folder (default: current folder)")
+    web.add_argument("--host", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8000)
+    web.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
+
     args, unknown = parser.parse_known_args(argv)
+    if args.command == "ui":
+        if unknown:
+            parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+        from .project import find_project
+        from ..ui.server import serve
+        serve(find_project(args.project), args.host, args.port, open_browser=not args.no_browser)
+        return
     if args.command == "utils":
         if unknown:
             parser.error(f"unrecognized arguments: {' '.join(unknown)}")

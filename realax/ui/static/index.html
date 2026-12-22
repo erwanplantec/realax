@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>realax · experiments</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script>   // the theme before the first paint (no flash): saved choice, else the system's
+    document.documentElement.dataset.theme = localStorage.getItem("realax.theme") ||
+      (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  </script>
+</head>
+<body>
+  <!-- folders, experiments and runs on the left; the selected one on the right -->
+  <div id="browser">
+    <header>
+      <b id="project" title="realax project"></b>
+      <nav id="crumbs"></nav>
+      <input id="bfilter" type="search" placeholder="Filter…  ( / )">
+      <select id="bsort" title="Sort"></select>
+      <button id="bboard" title="Notes board: all the notes on a canvas (b)">Board</button>
+      <button id="bplot" title="Plot tool: plots of experiments and conditions, for the board or the project (p)">Plot</button>
+      <button id="brefresh" title="Rescan the data and configs folders (r)">⟳</button>
+      <button class="themebtn" title="Light / dark theme">☀</button>
+    </header>
+    <div id="bbody">
+      <ul id="blist"></ul>
+      <section id="bpreview"></section>
+    </div>
+  </div>
+  <!-- notes board: experiment notes and extra notes as cards on a canvas, linked to each other -->
+  <div id="board" class="hidden">
+    <header>
+      <button id="bdback" title="Back to the experiments">← Experiments</button>
+      <b>Notes board</b><code id="bdpath" class="muted"></code>
+      <span id="bdinfo" class="muted small"></span>
+      <span class="spacer"></span>
+      <button id="bdadd" class="primary" title="New note (n; or double-click the canvas)">+ Note</button>
+      <button id="bdaddimg" title="New image card: a run figure, a saved plot or an upload (or drop / paste an image on the board)">+ Image</button>
+      <button id="bdgroup" title="Group the selected notes (g) · shift-click notes to select several">▣ Group</button>
+      <select id="bdexp" title="Put an experiment without a note on the board"></select>
+      <span class="fontctl"><button id="bdfontdown" title="Smaller text on the cards">A−</button><button id="bdfontup" title="Larger text on the cards">A+</button></span>
+      <button id="bdfit" title="Show all the notes (f)">Fit</button>
+      <span id="bdcolors" class="swatches hidden" title="Colour of the selected note"></span>
+      <button id="bdplot" title="Plot tool: make a plot for the board">Plot</button>
+      <button id="bdrefresh" title="Reload the notes from disk">⟳</button>
+      <button class="themebtn" title="Light / dark theme">☀</button>
+    </header>
+    <div id="bdbody">
+      <div id="bdcanvas">
+        <div id="bdworld">
+          <div id="bdframes"></div>
+          <svg id="bdsvg" width="1" height="1">
+            <g id="bdedgelayer"></g><path id="bdtemp" d=""></path>
+          </svg>
+          <div id="bdcards"></div>
+        </div>
+        <div id="bdhelp" class="muted small">Drag a note to move it · drag its <b>●</b> onto another note to link them ·
+          double-click a note to edit it, the canvas to add one, a link to label it · drag a corner to resize · drop or paste images · <kbd>Del</kbd> removes the selection ·
+          shift-click several notes, then <kbd>g</kbd> to group them · drop a note in a frame to add it, out of it to remove it · double-click a group card to open it, <kbd>esc</kbd> to go back ·
+          scroll to pan, pinch or <kbd>ctrl</kbd>+scroll to zoom · <kbd>f</kbd> fit · <kbd>n</kbd> new note</div>
+      </div>
+      <aside id="bdpanel" class="hidden"></aside>
+    </div>
+  </div>
+  <div id="plot" class="hidden">
+    <header>
+      <button id="plback" title="Back to the experiments">← Experiments</button>
+      <button id="plboard" title="The notes board">Board</button>
+      <b>Plot</b><span class="muted small">experiments, conditions or runs · the seeds of a condition are grouped (mean, min–max band)</span>
+      <span class="spacer"></span>
+      <button class="themebtn" title="Light / dark theme">☀</button>
+    </header>
+    <div id="plbody">
+      <aside id="plside">
+        <h4>Data</h4>
+        <ul id="plsrcs" class="pllist"></ul>
+        <div class="plrow"><input id="pladd" list="plexps" placeholder="experiment, condition or run (path)…"><datalist id="plexps"></datalist><button id="pladdbtn">Add</button></div>
+        <h4>Metrics</h4>
+        <ul id="plkeys" class="pllist"></ul>
+        <select id="plkey"></select>
+        <h4>Conditions <span id="plcount" class="muted small"></span><span class="spacer"></span><a id="plall" href="#">all</a> · <a id="plnone" href="#">none</a></h4>
+        <ul id="plseries" class="pllist"></ul>
+        <h4>Display</h4>
+        <div class="plrow"><label><input type="checkbox" id="pltitleon" checked> title</label><input id="pltitle" placeholder="automatic"></div>
+        <div class="plrow"><label>smoothing <select id="plsmooth"><option value="0">none</option><option value="0.8">light</option><option value="0.95">strong</option></select></label>
+          <label><input type="checkbox" id="pllogx"> log x</label><label><input type="checkbox" id="pllog"> log y</label></div>
+        <div class="plrow"><span class="muted small">axes (empty: from the data)</span><span class="spacer"></span><a id="plresetax" href="#" class="small">reset</a></div>
+        <div class="plrow"><label>x from <input id="plxmin" type="number" placeholder="auto"></label><label>to <input id="plxmax" type="number" placeholder="auto"></label></div>
+        <div class="plrow"><label>y from <input id="plymin" type="number" placeholder="auto"></label><label>to <input id="plymax" type="number" placeholder="auto"></label></div>
+        <div class="plrow"><label>size <input id="plw" type="number" min="200" max="2400" step="20"></label>×<input id="plh" type="number" min="120" max="1600" step="20"></div>
+      </aside>
+      <main id="plmain">
+        <div id="plprev"></div>
+        <div class="plactions">
+          <button id="pltoboard" class="primary" title="A card with this plot, live: redrawn from the metrics whenever it is shown">Add to board</button>
+          <button id="plupdate" class="primary hidden" title="Replace the plot of the card it was opened from">Update card</button>
+          <button id="plcopy" title="Markdown of this live plot, to paste in a note">Copy markdown</button>
+          <button id="plsave" title="Write the plot as an SVG file in the project's plots folder (the data as it is now)">Save to project…</button>
+          <label class="small muted">file theme <select id="plftheme"><option>light</option><option>dark</option></select></label>
+          <span id="plmsg" class="small muted"></span>
+        </div>
+        <h4>Saved plots</h4>
+        <div id="plsaved" class="mgrid"></div>
+      </main>
+    </div>
+  </div>
+  <script src="/static/markdown.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/images.js"></script>
+  <script src="/static/board.js"></script>
+  <script src="/static/plot.js"></script>
+</body>
+</html>

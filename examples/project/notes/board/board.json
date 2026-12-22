@@ -1,0 +1,54 @@
+{
+ "edges": [
+  {
+   "from": "exp:qd/rastrigin",
+   "id": "xpfe9m9o",
+   "label": "",
+   "to": "note:coverage-qd-rastrigin-21b8"
+  },
+  {
+   "from": "note:new-note-4888",
+   "id": "60nfdjo6",
+   "label": "",
+   "to": "exp:qd/rastrigin"
+  },
+  {
+   "from": "note:new-note-4888",
+   "id": "nz4x9wrf",
+   "label": "",
+   "to": "exp:es/rastrigin"
+  }
+ ],
+ "nodes": {
+  "exp:es/rastrigin": {
+   "h": 127.0,
+   "w": 352.0,
+   "x": 762.0,
+   "y": 616.0
+  },
+  "exp:qd/rastrigin": {
+   "h": 191.0,
+   "w": 369.0,
+   "x": 711.0,
+   "y": 269.0
+  },
+  "note:coverage-qd-rastrigin-21b8": {
+   "c": "orange",
+   "h": 388.0,
+   "w": 629.0,
+   "x": 1274.0,
+   "y": 112.0
+  },
+  "note:new-note-4888": {
+   "c": "green",
+   "w": 415.0,
+   "x": -12.0,
+   "y": 498.0
+  },
+  "note:new-note-c730": {
+   "w": 280.0,
+   "x": 669.0,
+   "y": 276.0
+  }
+ }
+}

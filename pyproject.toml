@@ -5,6 +5,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["realax*"]
 
+[tool.setuptools.package-data]
+"realax.ui" = ["static/*"]
+
 [project]
 name = "realax"
 version = "0.0.1"
@@ -37,6 +40,10 @@ dependencies = [
 realax = "realax.experiment.cli:main"
 
 [project.optional-dependencies]
+ui = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 rl = [
     "brax",
     # brax 0.14 reads MjModel.geom_solmix, removed in mujoco 4
@@ -59,4 +66,5 @@ Homepage = "https://github.com/erwanplantec/realax"
 dev = [
     "pytest>=9.2.0",
     "pandas>=2.3",
+    "httpx>=0.27",   # fastapi TestClient (tests of realax.ui)
 ]

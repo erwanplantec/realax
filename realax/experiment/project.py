@@ -8,9 +8,13 @@ A project is the nearest ancestor folder (of a config or run folder) whose pypro
     configs = "configs"              # configs/<xx>/<cfg>.yml -> data/<xx>/<cfg>/
     data = "data"
     notes = "notes/experiments"      # notes/experiments/<xx>/<cfg>.md
+    board = "notes/board"            # notes board of `realax ui`: board.json + extra notes <id>.md
+    plots = "plots"                  # plots saved by the plot tool of `realax ui` (svg)
     logs = "logs"                    # SLURM logs and generated sbatch scripts
     extra_keys = []                  # extra top-level config keys read by the components
 
+    [tool.realax.ui]                 # see realax.ui (`realax ui`)
+    headline = ["best_fitness", "coverage"]   # metrics shown in the tables / above the curves
     [tool.realax.slurm]              # see realax.experiment.slurm
     options = {gpus = 1, cpus-per-task = 8, mem = "32G", time = "04:00:00"}
     setup = ["uv sync --locked"]
@@ -23,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-PROJECT_KEYS = {"imports", "configs", "data", "notes", "logs", "extra_keys", "slurm"}
+PROJECT_KEYS = {"imports", "configs", "data", "notes", "board", "plots", "logs", "extra_keys", "slurm", "ui"}
 
 
 @dataclass
@@ -45,6 +49,14 @@ class Project:
     @property
     def notes(self) -> Path:
         return self._dir("notes", "notes/experiments")
+    # ---
+    @property
+    def board(self) -> Path:
+        return self._dir("board", "notes/board")
+    # ---
+    @property
+    def plots(self) -> Path:
+        return self._dir("plots", "plots")
     # ---
     @property
     def logs(self) -> Path:
@@ -96,7 +108,8 @@ def _read_settings(pyproject: Path) -> dict[str, Any] | None:
 
 def find_project(start: str | Path | None = None) -> Project:
     """Project of `start` (a file or folder, default: the current folder): nearest ancestor with
-    a pyproject.toml holding [tool.realax]; otherwise the current folder with default settings."""
+    a pyproject.toml holding [tool.realax]; otherwise `start` itself (when it is a folder, else the
+    current folder) with default settings."""
     start = Path(start or Path.cwd()).resolve()
     for folder in [start, *start.parents] if start.is_dir() else start.parents:
         pyproject = folder / "pyproject.toml"
@@ -104,4 +117,4 @@ def find_project(start: str | Path | None = None) -> Project:
             settings = _read_settings(pyproject)
             if settings is not None:
                 return Project(folder, settings)
-    return Project(Path.cwd().resolve(), {})
+    return Project(start if start.is_dir() else Path.cwd().resolve(), {})
