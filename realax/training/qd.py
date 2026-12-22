@@ -14,7 +14,7 @@ from jax.flatten_util import ravel_pytree
 from jaxtyping import Float, PyTree
 
 from .base import BaseTrainer, TrainState
-from .interventions import Intervention
+from .interventions import Intervention, unwrap
 from .utils import average_over_reps, make_population_eval
 
 from qdax.core.emitters.emitter import Emitter, EmitterState
@@ -151,6 +151,13 @@ class QDTrainer(BaseTrainer):
 				"qd_score": jnp.sum(jnp.where(filled, fit - self.qd_offset, 0.)),
 				"best_fitness": best if self.maximize else -best,
 				"fitness_mean": step_data["fitness"].mean()}
+
+	#-------------------------------------------------------------------
+
+	def get_solution(self, state: QDState) -> Params:
+		"""The best genotype of the repertoire, unraveled to the structure of params_like."""
+		rep = unwrap(state).repertoire
+		return self.unravel(rep.genotypes[jnp.argmax(rep.fitnesses.reshape(-1))])
 
 	#-------------------------------------------------------------------
 

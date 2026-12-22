@@ -3,6 +3,8 @@
     from realax.experiment import load_run, find_runs
     run = load_run("data/<xx>/<cfg>/seed_0")
     run.metrics              # DataFrame (needs pandas), run.read_metrics(): list of dicts
+    run.evals                # evals.jsonl as a DataFrame (one row per evaluation and step)
+    run.final                # final.yaml: {script name: {state, step, metrics?, error?}}
     run.checkpoints          # steps available
     run.load_checkpoint()    # last train state (numpy leaves)
     run.solution()           # trainer.get_solution of the last checkpoint (ES)
@@ -13,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_config
-from .manager import load_tree, read_metrics, read_status, saved_steps, unwrap_keys
+from .manager import load_tree, read_evals, read_final, read_metrics, read_status, saved_steps, unwrap_keys
 from .project import Project, find_project
 
 
@@ -47,6 +49,20 @@ class Run:
         """metrics.jsonl as a DataFrame."""
         import pandas as pd
         return pd.DataFrame(self.read_metrics())
+    # ---
+    def read_evals(self) -> list[dict[str, Any]]:
+        return read_evals(self.dir)
+    # ---
+    @property
+    def evals(self):
+        """evals.jsonl as a DataFrame (columns `<name>/<metric>`; one row per evaluation and step)."""
+        import pandas as pd
+        return pd.DataFrame(self.read_evals())
+    # ---
+    @property
+    def final(self) -> dict[str, Any]:
+        """final.yaml: results of the end-of-training scripts."""
+        return read_final(self.dir)
     # ---
     @property
     def checkpoints(self) -> list[int]:

@@ -57,6 +57,27 @@ class Shrink(rx.Intervention):
 def shrink(components, factor=0.5):
     return Shrink(factor)
 
+@rxe.EVALS.register("sol_norm")
+def sol_norm(exp, scale=1.0):
+    def fn(state, key):
+        return {"norm": scale * jnp.linalg.norm(exp.trainer.get_solution(state)), "u": jr.uniform(key)}
+    return fn
+
+@rxe.EVALS.register("python_eval")
+def python_eval(exp):
+    def fn(state, key):   # not jittable: float() of a traced value
+        return {"first": float(state.mean[0])}
+    return fn
+
+@rxe.FINALS.register("write_file")
+def write_file(exp, fail=False):
+    def fn(state, key, run_dir):
+        if fail:
+            raise RuntimeError("final failure")
+        (run_dir / "out.txt").write_text("x")
+        return {"norm": jnp.linalg.norm(exp.trainer.get_solution(state))}
+    return fn
+
 NOISES = rxe.Registry("noise")
 
 @NOISES.register("gaussian")
@@ -453,3 +474,115 @@ def test_interventions_config_errors(project):
     for bad in ({"which": "shrink"}, [{"factor": 1.0}], [{"which": "nope"}]):
         with pytest.raises(ValueError):
             rxe.plan(write_config(project, "es/bad_iv", {**ES_CONFIG, "interventions": bad}))
+
+
+# ---------------------------------------------------------------------------
+# Evaluations and end-of-training scripts
+# ---------------------------------------------------------------------------
+
+EVALS = [{"which": "sol_norm", "every": 5}, {"which": "python_eval", "name": "py", "every": 10, "jit": False}]
+
+
+def test_evals_and_final(project):
+    from realax.training import eval_key
+    plain = rxe.run_experiment(write_config(project, "es/no_evals", ES_CONFIG), verbose=False)
+    path = write_config(project, "es/evals", {**ES_CONFIG, "evals": EVALS, "final": [{"which": "write_file"}]})
+    state = rxe.run_experiment(path, verbose=False)[(0, 0)]
+    # same chunk length (5): evaluations do not change the training
+    np.testing.assert_allclose(state.mean, final_mean(plain), rtol=1e-6)
+    run = rxe.load_run(project / "data/es/evals/seed_0")
+    rows = run.read_evals()
+    assert [(r["step"], r["eval"]) for r in rows] == [(5, "sol_norm"), (10, "sol_norm"), (10, "py"), (15, "sol_norm"),
+                                                      (20, "sol_norm"), (20, "py")]
+    by = {(r["step"], r["eval"]): r for r in rows}
+    s10 = run.load_checkpoint(10, numpy=False)
+    np.testing.assert_allclose(by[10, "sol_norm"]["sol_norm/norm"], np.linalg.norm(s10.mean), rtol=1e-5)
+    np.testing.assert_allclose(by[10, "py"]["py/first"], s10.mean[0], rtol=1e-6)
+    _, train_key = jr.split(jr.key(0))
+    np.testing.assert_allclose(by[5, "sol_norm"]["sol_norm/u"], jr.uniform(eval_key(train_key, "sol_norm", 5)))
+    assert "time" in rows[0] and set(run.evals.columns) >= {"sol_norm/norm", "py/first"}
+    final = run.final["write_file"]
+    assert final["state"] == "done" and final["step"] == 20
+    np.testing.assert_allclose(final["metrics"]["norm"], np.linalg.norm(state.mean), rtol=1e-5)
+    assert (run.dir / "out.txt").exists()
+
+
+def test_chunk_length_divides_evals():
+    from realax.experiment.runner import chunk_length
+    config = {**ES_CONFIG, "logging": {"chunk_size": 100}, "evals": [{"which": "sol_norm", "every": 4}]}
+    assert chunk_length(config) == 2   # gcd(10, 4)
+    assert chunk_length({**config, "evals": [{"which": "sol_norm"}]}) == 10   # every: checkpoints.every
+
+
+def test_chunk_warning(project):
+    from realax.experiment.runner import chunk_warning
+    base = {**ES_CONFIG, "logging": {"chunk_size": 100}, "checkpoints": {"every": 1000}}
+    ev = lambda every: {**base, "evals": [{"which": "sol_norm", "every": every}]}
+    assert chunk_warning(base) is None and chunk_warning(ev(50)) is None and chunk_warning(ev(300)) is None
+    assert chunk_warning({**base, "logging": {"chunk_size": 7}}) is None      # 5: close to chunk_size
+    assert chunk_warning({**ES_CONFIG, "checkpoints": {"every": 2}}) is None  # small every: as asked
+    msg = chunk_warning(ev(64))
+    assert "chunk length is 8" in msg and "'sol_norm' every (64)" in msg
+    assert chunk_warning({**base, "checkpoints": {"every": 997}}) is not None   # prime: chunks of 1
+    path = write_config(project, "es/short_chunks", {**ES_CONFIG, "checkpoints": {"every": 10},
+                                                     "evals": [{"which": "sol_norm", "every": 7}]})
+    with pytest.warns(UserWarning, match="chunk length is 1"):
+        rxe.run_experiment(path, verbose=False)
+
+
+def test_final_failure_and_changes(project):
+    config = {**ES_CONFIG, "final": [{"which": "write_file", "fail": True}]}
+    path = write_config(project, "es/final_fail", config)
+    rxe.run_experiment(path, verbose=False)
+    run = rxe.load_run(project / "data/es/final_fail/seed_0")
+    assert run.status["state"] == "done"                     # the training is not failed
+    assert run.final["write_file"]["state"] == "failed" and "final failure" in run.final["write_file"]["error"]
+    # evals / final may change for an existing run; a finished run runs the scripts that never ran
+    path = write_config(project, "es/final_fail", {**config, "final": [{"which": "write_file", "fail": True},
+                                                                         {"which": "write_file", "name": "ok"}]})
+    rxe.run_experiment(path, verbose=False)
+    assert run.final["ok"]["state"] == "done" and run.final["write_file"]["state"] == "failed"
+    assert rxe.load_run(run.dir).config["final"][1]["name"] == "ok"   # config.yaml updated
+    # extending reruns them at the new last step
+    path = write_config(project, "es/final_fail", {**config, "train_steps": 30, "final": [{"which": "write_file"}]})
+    rxe.run_experiment(path, verbose=False)
+    assert run.final["write_file"]["state"] == "done" and run.final["write_file"]["step"] == 30
+
+
+def test_evaluate_existing_runs(project):
+    path = write_config(project, "es/post_eval", ES_CONFIG)
+    rxe.run_experiment(path, seeds="0-1", verbose=False)
+    path = write_config(project, "es/post_eval", {**ES_CONFIG, "evals": [{"which": "sol_norm", "every": 10}],
+                                                  "final": [{"which": "write_file"}]})
+    out = rxe.evaluate_experiment(path, seeds="0-1", verbose=False)
+    run = rxe.load_run(project / "data/es/post_eval/seed_1")
+    assert [r["step"] for r in run.read_evals()] == [10, 20]   # every checkpoint where it is due
+    assert run.final["write_file"]["state"] == "done" and len(out[(0, 1)]["evals"]) == 2
+    # rerun with other kwargs: rows of the same evaluation and step are replaced
+    path = write_config(project, "es/post_eval", {**ES_CONFIG, "evals": [{"which": "sol_norm", "every": 10, "scale": 0.}]})
+    rxe.evaluate_experiment(path, seeds=1, only=["sol_norm"], verbose=False)
+    rows = run.read_evals()
+    assert [r["step"] for r in rows] == [10, 20] and all(r["sol_norm/norm"] == 0 for r in rows)
+    with pytest.raises(ValueError, match="unknown names"):
+        rxe.evaluate_experiment(path, seeds=1, only=["nope"], verbose=False)
+    with pytest.raises(rxe.ConfigChanged):
+        rxe.evaluate_experiment(write_config(project, "es/post_eval", {**ES_CONFIG, "task": {"which": "sphere", "target": 1.}}),
+                                seeds=1, verbose=False)
+
+
+def test_eval_config_errors(project):
+    for bad in ({"which": "sol_norm"}, [{"every": 3}], [{"which": "nope"}], [{"which": "sol_norm", "every": 0}],
+                [{"which": "sol_norm"}, {"which": "sol_norm"}], [{"which": "sol_norm", "name": "a/b"}],
+                [{"which": "sol_norm", "jit": "yes"}]):
+        with pytest.raises(ValueError):
+            rxe.plan(write_config(project, "es/bad_eval", {**ES_CONFIG, "evals": bad}))
+    with pytest.raises(ValueError, match="twice"):   # names unique across evals and final
+        rxe.plan(write_config(project, "es/bad_eval", {**ES_CONFIG, "evals": [{"which": "sol_norm", "name": "x"}],
+                                                       "final": [{"which": "write_file", "name": "x"}]}))
+
+
+def test_smoke_raises_on_final_failure(project):
+    path = write_config(project, "es/smoke_final", {**ES_CONFIG, "evals": EVALS,
+                                                    "final": [{"which": "write_file", "fail": True}]})
+    with pytest.raises(RuntimeError, match="final failure"):
+        rxe.smoke_test(path, verbose=False)

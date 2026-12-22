@@ -6,6 +6,10 @@ Run folder layout (one seed of one sweep combo):
         git.yaml, git.diff   project commit, branch, dirty flag, realax version, start time (one
                              record per (re)start); uncommitted changes of the project vs HEAD
         metrics.jsonl        one JSON object per logged step: {"step": ..., "time": ..., "<metric>": ...}
+        evals.jsonl          one JSON object per evaluation and step (`evals` of the config):
+                             {"step": ..., "time": ..., "eval": <name>, "<name>/<metric>": ...}
+        final.yaml           end-of-training scripts (`final`): {<name>: {state: done | failed,
+                             step, updated_at, metrics?, error?}}; they may also write files here
         ckpts/step-<S>.eqx   full train state after S steps (last `keep_last` kept)
         status.yaml          {state: running | done | failed, step, train_steps, updated_at, error?}
 
@@ -109,8 +113,8 @@ def saved_steps(folder: Path) -> list[int]:
     return sorted(int(m.group(1)) for m in (_STEP_RE.search(p.name) for p in folder.glob("step-*.eqx")) if m)
 
 
-def read_metrics(run_dir: str | Path) -> list[dict[str, Any]]:
-    path = Path(run_dir) / "metrics.jsonl"
+def read_metrics(run_dir: str | Path, fname: str = "metrics.jsonl") -> list[dict[str, Any]]:
+    path = Path(run_dir) / fname
     if not path.exists():
         return []
     rows = []
@@ -120,6 +124,26 @@ def read_metrics(run_dir: str | Path) -> list[dict[str, Any]]:
         except json.JSONDecodeError:   # last line of a running or killed job
             pass
     return rows
+
+
+def read_evals(run_dir: str | Path) -> list[dict[str, Any]]:
+    return read_metrics(run_dir, "evals.jsonl")
+
+
+def read_final(run_dir: str | Path) -> dict[str, Any]:
+    path = Path(run_dir) / "final.yaml"
+    return (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+
+
+def write_text(path: Path, text: str):
+    """Atomic write (readers never see a partial file)."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def json_row(row: dict[str, Any]) -> str:
+    return json.dumps({k: _json_value(v) for k, v in row.items()}) + "\n"
 
 
 def read_status(run_dir: str | Path) -> dict[str, Any] | None:
@@ -157,12 +181,10 @@ class RunManager:
         self._write_text("config.yaml", dump_config(config))
         if record_git:
             self._record_git(project_root or Path.cwd())
-        self._metrics_file = open(self.dir / "metrics.jsonl", "a")
+        self._files = {f: open(self.dir / f, "a") for f in ("metrics.jsonl", "evals.jsonl")}
     # ---
     def _write_text(self, fname: str, text: str):
-        tmp = self.dir / f".{fname}.tmp"
-        tmp.write_text(text)
-        tmp.replace(self.dir / fname)
+        write_text(self.dir / fname, text)
     # ---
     def _record_git(self, project_root: Path):
         info, diff = git_info(project_root)
@@ -183,19 +205,24 @@ class RunManager:
                   "updated_at": datetime.now().isoformat(timespec="seconds"), **extra}
         self._write_text("status.yaml", yaml.safe_dump(status, sort_keys=False))
     # ---
-    def log(self, rows: list[dict[str, Any]]):
+    def log(self, rows: list[dict[str, Any]], fname: str = "metrics.jsonl"):
         """Rows {"step": ..., **metrics} (values: numbers or arrays)."""
+        f = self._files[fname]
         for row in rows:
-            self._metrics_file.write(json.dumps({k: _json_value(v) for k, v in row.items()}) + "\n")
-        self._metrics_file.flush()
+            f.write(json_row(row))
+        f.flush()
+    # ---
+    def log_evals(self, rows: list[dict[str, Any]]):
+        """Rows {"step": ..., "eval": name, "<name>/<metric>": ...}."""
+        self.log(rows, "evals.jsonl")
     # ---
     def truncate(self, step: int):
-        """Drop the metrics logged after `step` (they are about to be redone)."""
-        self._metrics_file.close()
-        path = self.dir / "metrics.jsonl"
-        kept = [json.dumps(r) + "\n" for r in read_metrics(self.dir) if r["step"] <= step]
-        path.write_text("".join(kept))
-        self._metrics_file = open(path, "a")
+        """Drop the metrics and evaluations logged after `step` (they are about to be redone)."""
+        for fname, f in self._files.items():
+            f.close()
+            kept = [json.dumps(r) + "\n" for r in read_metrics(self.dir, fname) if r["step"] <= step]
+            (self.dir / fname).write_text("".join(kept))
+            self._files[fname] = open(self.dir / fname, "a")
     # ---
     def save_checkpoint(self, step: int, state: Any):
         save_tree(self.ckpt_dir / f"step-{step}.eqx", state)
@@ -210,7 +237,8 @@ class RunManager:
         self.set_status("failed", step, error="".join(traceback.format_exception_only(exc)).strip())
     # ---
     def close(self):
-        self._metrics_file.close()
+        for f in self._files.values():
+            f.close()
 
     def __enter__(self):
         return self

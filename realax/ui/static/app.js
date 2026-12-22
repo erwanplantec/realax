@@ -269,6 +269,11 @@ function runPreview(v) {
     `<td class="num">${esc(g.realax?.version ?? "–")}${g.realax?.commit ? ` @ ${esc(g.realax.commit.slice(0, 8))}${g.realax.dirty ? " (dirty)" : ""}` : ""}</td></tr>`).join("");
   const params = Object.entries(r.params).map(([k, x]) => ` · ${esc(k)} = ${esc(fmtParam(x))}`).join("");
   const heads = v.headline.filter((k) => k in r.last);
+  const finals = Object.entries(r.final || {}).map(([name, f]) => `<tr><td>${esc(name)}</td>` +
+    `<td class="st-${f.state === "failed" ? "failed" : "done"}">${esc(f.state ?? "?")}</td><td class="num">${esc(f.step ?? "")}</td>` +
+    `<td>${f.error ? `<span class="error">${esc(f.error)}</span>` : Object.entries(f.metrics || {}).map(([k, x]) =>
+      `${esc(k)} = ${typeof x === "number" ? num(x) : esc(JSON.stringify(x).slice(0, 80))}`).join(" · ")}</td>` +
+    `<td class="num">${esc(f.updated_at ?? "")}</td></tr>`).join("");
   return `<h2>${esc(r.path)}</h2><div class="sub"><span class="st-${r.state}">${MARK[r.state] ?? ""} ${esc(r.state)}</span> · step ${r.step} / ${r.train_steps ?? "?"} · seed ${esc(r.seed ?? "?")}${params}` +
     `${r.updated_at ? ` · updated ${esc(r.updated_at)}` : ""}${r.slurm?.job_id ? ` · slurm job ${esc(r.slurm.array_job_id ?? r.slurm.job_id)}${r.slurm.array_task_id != null ? `_${esc(r.slurm.array_task_id)}` : ""}` : ""}</div>` +
     (r.error ? `<div class="error">${esc(r.error)}</div>` : "") +
@@ -276,6 +281,7 @@ function runPreview(v) {
     (st.note ? noteBlock(`Note of ${esc(st.note.experiment)}`) : "") + curveBlock() +
     (r.images.length ? `<h3>Figures</h3><div class="media">` + r.images.map((f) =>
       `<figure><img src="${fileUrl(f)}"><figcaption>${esc(f.split("/").pop())}</figcaption></figure>`).join("") + `</div>` : "") +
+    (finals ? `<h3>End of training</h3><table><tr><th>script</th><th>state</th><th>step</th><th>metrics</th><th>updated</th></tr>${finals}</table>` : "") +
     `<h3>Checkpoints</h3><p class="${r.checkpoints.length ? "" : "muted"}">${r.checkpoints.length ? r.checkpoints.map((s) => `<code>step-${s}</code>`).join(" ") +
       ` <span class="muted small">· load with <code>realax.experiment.load_run(dir).load_checkpoint(step)</code></span>` : "none yet"}</p>` +
     (git ? `<h3>Code</h3><table><tr><th>started</th><th>commit</th><th>branch</th><th>state</th><th>realax</th></tr>${git}</table>` +

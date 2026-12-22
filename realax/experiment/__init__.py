@@ -8,7 +8,7 @@
     rxe.run_experiment("configs/es/sphere.yml", seeds="0-4")
     run = rxe.load_run("data/es/sphere/seed_0")
 
-Command line: `realax run <config>`, `realax submit <config>`, `realax utils ids <config>`
+Command line: `realax run <config>`, `realax eval <config>`, `realax submit <config>`, `realax utils ids <config>`
 (see realax.experiment.cli). Modules that import JAX (components, manager, runs) are loaded on
 first use; the registries are filled with the built-in components when they are first accessed
 from here.
@@ -25,8 +25,11 @@ _LAZY = {
     # registries: through components, so that the built-in components are registered
     "POLICIES": "components", "TASKS": "components", "TRAINERS": "components",
     "METRICS": "components", "EMITTERS": "components", "INTERVENTIONS": "components",
+    "EVALS": "components", "FINALS": "components",
     "Components": "components", "Experiment": "components", "build": "components",
+    "evaluate_run": "evaluation", "evaluate_experiment": "evaluation",
     "RunManager": "manager", "load_tree": "manager", "save_tree": "manager", "read_metrics": "manager",
+    "read_evals": "manager", "read_final": "manager",
     "Run": "runs", "find_runs": "runs", "load_run": "runs",
 }
 

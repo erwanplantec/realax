@@ -86,6 +86,8 @@ TRAINERS = Registry("trainer")
 METRICS = Registry("metrics")
 EMITTERS = Registry("emitter", top_level=False)
 INTERVENTIONS = Registry("intervention", top_level=False)   # items of the `interventions` list
+EVALS = Registry("eval", top_level=False)     # items of the `evals` list: periodic evaluations
+FINALS = Registry("final", top_level=False)   # items of the `final` list: end-of-training scripts
 
 
 def top_level_registries() -> dict[str, Registry]:

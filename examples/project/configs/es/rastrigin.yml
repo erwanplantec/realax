@@ -18,5 +18,14 @@ checkpoints:
   every: 100
   keep_last: 1
 
+# Periodic evaluations (fn(state, key) -> metrics, logged to evals.jsonl as solution/<metric>) and
+# end-of-training scripts (fn(state, key, run_dir)); see components.py. They can be changed for
+# existing runs: `realax eval configs/es/rastrigin.yml --seeds 0-2` reruns them on the checkpoints.
+evals:
+  - {which: solution, every: 50, noise: 0.1}
+
+final:
+  - {which: landscape}
+
 sweep_on:
   trainer: [blocks/trainers/cma_es.yml, blocks/trainers/snes.yml, blocks/trainers/simple_ga.yml]

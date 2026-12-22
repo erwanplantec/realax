@@ -9,6 +9,9 @@ One config file = one experiment (every sweep combo x every seed). Top-level key
     metrics: {which: ..., ...}        # optional METRICS: extra logged metrics
     logging: {every: 1, chunk_size: 100}
     checkpoints: {every: 1000, keep_last: 1}
+    interventions: [{which: ..., ...}]   # optional INTERVENTIONS, applied after every step
+    evals: [{which: ..., every: 100, name: ..., jit: true, ...}]   # optional EVALS (periodic)
+    final: [{which: ..., name: ..., ...}]                          # optional FINALS (end of training)
     sweep_on: ...                     # optional, see realax.experiment.sweep
     sweep_exclude: ...
 
@@ -52,7 +55,9 @@ _Loader.add_implicit_resolver(
     list("-+0123456789."))
 
 REQUIRED_KEYS = {"train_steps", "policy", "task", "trainer"}
-OPTIONAL_KEYS = {"logging", "checkpoints", "interventions", SWEEP_KEY, EXCLUDE_KEY}
+OPTIONAL_KEYS = {"logging", "checkpoints", "interventions", "evals", "final", SWEEP_KEY, EXCLUDE_KEY}
+# read by the runner between chunks / after training: changing them does not change the training
+EVAL_KEYS = ("evals", "final")
 RESOLVED_KEYS = {"seed", "sweep", "slurm"}   # only in the config.yaml of a run
 
 # keep_last: number of most recent checkpoints kept (null = all)
@@ -164,6 +169,44 @@ def check_config(config: dict[str, Any], extra_keys: set[str] = frozenset()):
             raise ValueError(f"`interventions` must be a list of mappings with a `which` key, got {ivs!r}.")
         for iv in ivs:
             INTERVENTIONS.get(iv["which"])
+    evaluation_sections(config, check=True)
+
+
+def evaluation_sections(config: dict[str, Any], check: bool = False) -> tuple[list[dict], list[dict]]:
+    """The `evals` and `final` lists of a config, normalized: dicts with `name` (default: `which`),
+    `which`, `kwargs` (passed to the builder) and, for evals, `every` (default: checkpoints.every)
+    and `jit` (default true). Names are unique across both lists (they prefix the logged metrics).
+    check: also check that the `which` are registered."""
+    from .registry import EVALS, FINALS
+    every_default = section(config, "checkpoints")["every"]
+    out, names = ([], []), set()
+    for key, registry, own, lst in (("evals", EVALS, ("name", "every", "jit"), out[0]),
+                                    ("final", FINALS, ("name",), out[1])):
+        items = config.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, list) or not all(isinstance(it, dict) and "which" in it for it in items):
+            raise ValueError(f"`{key}` must be a list of mappings with a `which` key, got {items!r}.")
+        for it in items:
+            name = it.get("name", it["which"])
+            if not isinstance(name, str) or not name or "/" in name:
+                raise ValueError(f"`{key}`: name must be a non-empty string without '/', got {name!r}.")
+            if name in names:
+                raise ValueError(f"`{key}`: name {name!r} is used twice (evals and final items need unique "
+                                 f"names: give them `name:`).")
+            names.add(name)
+            if check:
+                registry.get(it["which"])
+            sec = {"name": name, "which": it["which"],
+                   "kwargs": {k: v for k, v in it.items() if k not in ("which", *own)}}
+            if key == "evals":
+                sec["every"], sec["jit"] = it.get("every", every_default), it.get("jit", True)
+                if type(sec["every"]) is not int or sec["every"] < 1:
+                    raise ValueError(f"`evals` {name!r}: every must be a positive integer, got {sec['every']!r}.")
+                if not isinstance(sec["jit"], bool):
+                    raise ValueError(f"`evals` {name!r}: jit must be true or false, got {sec['jit']!r}.")
+            lst.append(sec)
+    return out
 
 
 def parse_seeds(spec: Any) -> list[int]:

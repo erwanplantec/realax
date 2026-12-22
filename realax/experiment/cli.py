@@ -1,6 +1,7 @@
 """`realax` command line.
 
     realax run <config> [--seeds 0-4] [--combo 1,3] [--task-id T] [--set a.b=v ...] [--list] [--smoke]
+    realax eval <config> [--seeds 0-4] [--combo 1,3] [--only NAME ...] [--no-final] [--force]
     realax submit <config> [--seeds 0-4] [--combos 1,3] [--set a.b=v ...] [--per-gpu K]
                            [--max-queued N] [--dry-run] [sbatch options as --option=value]
     realax utils ids <config> [--seeds 0-4] [--where key=value ...] [--set a.b=v ...]
@@ -18,6 +19,15 @@ run:
                          a change of protocol deserves its own config.
   --list                 print the sweep combos and exit
   --smoke                2 steps of every combo + checkpoint reload, in a temporary folder
+
+eval:
+  Runs the `evals` of the config on the checkpoints of existing runs (at the steps where they are
+  due; earlier results of the same evaluation and step are replaced), and its `final` scripts on
+  the last checkpoint of finished runs. Only `evals` / `final` may differ from the runs' configs.
+  Checkpoints removed by `keep_last` cannot be evaluated.
+  --only NAME ...        only these evaluations / scripts (names: `name`, default `which`)
+  --no-final             no end-of-training scripts
+  --force                also runs marked running (a killed job leaves that status)
 
 utils ids:
   Table of the task ids (sweep combo x seed) of a config, with the status of each run (done,
@@ -58,6 +68,14 @@ def main(argv: list[str] | None = None):
     run.add_argument("--task-id", type=int, default=None)
     run.add_argument("--list", action="store_true")
     run.add_argument("--smoke", action="store_true")
+
+    ev = sub.add_parser("eval", help="run the evals / final scripts of a config on existing runs")
+    _common(ev)
+    ev.add_argument("--seeds", default=None)
+    ev.add_argument("--combo", default=None, help='sweep combo indices, e.g. 1 or "1,3" or 0-2')
+    ev.add_argument("--only", nargs="*", default=None, metavar="NAME")
+    ev.add_argument("--no-final", action="store_true")
+    ev.add_argument("--force", action="store_true")
 
     sb = sub.add_parser("submit", help="submit the runs of a config as a SLURM job array",
                         allow_abbrev=False)
@@ -100,12 +118,19 @@ def main(argv: list[str] | None = None):
         except ValueError as e:
             sys.exit(f"realax: {e}")
         return
-    if args.command == "run" and unknown:
+    if args.command in ("run", "eval") and unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
 
     from .runner import ConfigChanged, plan, run_experiment, smoke_test
     try:
-        if args.command == "submit":
+        if args.command == "eval":
+            from .evaluation import evaluate_experiment
+            try:
+                evaluate_experiment(args.config, args.seeds, args.combo, args.overrides, args.imports,
+                                    args.only, not args.no_final, args.force)
+            except ValueError as e:
+                sys.exit(f"realax: {e}")
+        elif args.command == "submit":
             os.environ.setdefault("JAX_PLATFORMS", "cpu")   # login node: components are only imported
             from .slurm import submit
             submit(args.config, args.seeds, args.combos, args.overrides, args.imports, args.per_gpu,

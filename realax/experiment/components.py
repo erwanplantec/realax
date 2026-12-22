@@ -12,6 +12,10 @@ Build order (fixed):
    `interventions=[...]` to the trainer builder.
 4. metrics = METRICS[which](**kwargs)                    optional fn(state, step_data) -> dict,
    added to the trainer's default metrics.
+5. on first use (Experiment.evals / .finals), each item of the `evals` / `final` lists:
+   EVALS[which](experiment, **kwargs) -> fn(state, key) -> dict of metrics, run every `every`
+   steps by the runner; FINALS[which](experiment, **kwargs) -> fn(state, key, run_dir) -> dict
+   or None, run once training is done (see realax.experiment.evaluation).
 
 Built-in components:
     policies: array (a plain array), mlp (realax.models.MLPPolicy)
@@ -30,8 +34,8 @@ import jax
 import jax.numpy as jnp
 import jax.random as jr
 
-from .config import check_config
-from .registry import EMITTERS, INTERVENTIONS, METRICS, POLICIES, TASKS, TRAINERS
+from .config import check_config, evaluation_sections
+from .registry import EMITTERS, EVALS, FINALS, INTERVENTIONS, METRICS, POLICIES, TASKS, TRAINERS
 
 
 # ---------------------------------------------------------------------------
@@ -50,6 +54,23 @@ class Components:
 
 
 @dataclass
+class Eval:
+    """A periodic evaluation: fn(bare state, key) -> dict, at steps multiple of `every` and at the
+    last step."""
+    name: str
+    every: int
+    fn: Callable
+    jit: bool = True
+
+
+@dataclass
+class Final:
+    """An end-of-training script: fn(bare state, key, run_dir) -> dict or None."""
+    name: str
+    fn: Callable
+
+
+@dataclass
 class Experiment:
     config: dict[str, Any]
     components: Components
@@ -59,6 +80,21 @@ class Experiment:
     def state_like(self) -> Any:
         """Structure, shapes and dtypes of the train state (nothing is computed)."""
         return jax.eval_shape(self.trainer.init_state, jr.key(0))
+    # ---
+    @cached_property
+    def evals(self) -> list[Eval]:
+        """The `evals` of the config, built (jitted unless `jit: false`)."""
+        out = []
+        for sec in evaluation_sections(self.config)[0]:
+            fn = EVALS.build({"which": sec["which"], **sec["kwargs"]}, self, config=self.config)
+            out.append(Eval(sec["name"], sec["every"], jax.jit(fn) if sec["jit"] else fn, sec["jit"]))
+        return out
+    # ---
+    @cached_property
+    def finals(self) -> list[Final]:
+        """The `final` scripts of the config, built."""
+        return [Final(sec["name"], FINALS.build({"which": sec["which"], **sec["kwargs"]}, self, config=self.config))
+                for sec in evaluation_sections(self.config)[1]]
 
 
 def build(config: dict[str, Any], extra_keys: set[str] = frozenset()) -> Experiment:

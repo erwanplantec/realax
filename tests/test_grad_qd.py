@@ -1,3 +1,4 @@
+import pytest
 import functools
 
 import jax.numpy as jnp
@@ -38,6 +39,15 @@ def test_qd_fills_repertoire():
 	filled = lambda s: int(jnp.sum(s.repertoire.fitnesses > -jnp.inf))
 	assert filled(state) > filled(state0)
 	assert data["metrics"]["bd"].shape == (20, 32, 2)
+	best = qd.get_solution(state)   # best genotype, unraveled
+	assert best.shape == (3,)
+	assert float(task(best)[0]) == pytest.approx(float(jnp.max(state.repertoire.fitnesses)), rel=1e-5)
+
+
+def test_grad_get_solution(x0):
+	trainer = rx.OptaxTrainer(5, "adam", lambda k: x0, sphere, learning_rate=0.1, progress_bar=False)
+	state = trainer.init_and_train_(jr.key(0))
+	assert jnp.array_equal(trainer.get_solution(state), state.params)
 
 
 def test_train_states_count_steps(x0):

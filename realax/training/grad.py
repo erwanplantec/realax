@@ -116,6 +116,10 @@ class OptaxTrainer(BaseTrainer):
 	def default_metrics(self, state: OptaxState, step_data: Data) -> dict:
 		return {"loss": step_data["loss"], "best_loss": state.best_loss}
 
+	def get_solution(self, state: OptaxState) -> Params:
+		"""The current parameters (best_params holds the best ones seen in training)."""
+		return unwrap(state).params
+
 	#-------------------------------------------------------------------
 
 	def initialize(self, key: jax.Array) -> OptaxState:

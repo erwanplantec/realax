@@ -8,17 +8,18 @@ rounding: different chunk lengths are different XLA programs), and resumes conti
 
 Finished runs are skipped and interrupted ones resume from their last checkpoint, so the same
 command also adds seeds / sweep values, or extends runs (higher `train_steps`). Any other change of
-the config of an existing run is refused.
+the config of an existing run is refused, except for `evals` / `final` (realax.experiment.evaluation):
+evaluations run between chunks, end-of-training scripts once a run is done.
 """
-import math, os, tempfile, time
+import math, os, tempfile, time, warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 import yaml
 
-from .config import (RESOLVED_KEYS, apply_overrides, check_config, load_config, parse_seeds,
-                     resolve_includes, section)
+from .config import (EVAL_KEYS, RESOLVED_KEYS, apply_overrides, check_config, dump_config,
+                     evaluation_sections, load_config, parse_seeds, resolve_includes, section)
 from .project import Project, find_project
 from .sweep import EXCLUDE_KEY, SWEEP_KEY, expand, task_to_combo_seed
 
@@ -30,9 +31,10 @@ class ConfigChanged(RuntimeError):
 
 
 def check_resume(run_dir: Path, config: dict[str, Any]):
-    """An existing run only continues with the same config (`train_steps` may be changed)."""
+    """An existing run only continues with the same config (`train_steps`, `evals` and `final` may
+    be changed)."""
     saved = load_config(run_dir / "config.yaml")
-    ignored = {"train_steps", "slurm"}
+    ignored = {"train_steps", "slurm", *EVAL_KEYS}
     changed = sorted(k for k in (set(saved) | set(config)) - ignored if saved.get(k) != config.get(k))
     if changed:
         raise ConfigChanged(f"Config of the existing run {run_dir} differs from the current one "
@@ -40,10 +42,26 @@ def check_resume(run_dir: Path, config: dict[str, Any]):
 
 
 def chunk_length(config: dict[str, Any]) -> int:
-    """Largest divisor of checkpoints.every that is <= logging.chunk_size: every checkpoint falls
-    on a chunk boundary and train_chunk is compiled for (almost always) one length."""
-    every, size = section(config, "checkpoints")["every"], section(config, "logging")["chunk_size"]
+    """Largest common divisor of checkpoints.every and of the `every` of the evals that is
+    <= logging.chunk_size: every checkpoint and evaluation falls on a chunk boundary and
+    train_chunk is compiled for (almost always) one length."""
+    every = math.gcd(section(config, "checkpoints")["every"], *(e["every"] for e in evaluation_sections(config)[0]))
+    size = section(config, "logging")["chunk_size"]
     return max(d for d in range(1, min(every, size) + 1) if every % d == 0)
+
+
+def chunk_warning(config: dict[str, Any]) -> str | None:
+    """A message when the chunk length is less than half of both chunk_size and the smallest
+    `every` (checkpoints, evals): `every` values that share few factors make chunks short (each
+    chunk is a jitted call and a host round-trip)."""
+    everys = {"checkpoints.every": section(config, "checkpoints")["every"]}
+    everys.update({f"evals {e['name']!r} every": e["every"] for e in evaluation_sections(config)[0]})
+    size, chunk = section(config, "logging")["chunk_size"], chunk_length(config)
+    if 2 * chunk > min(size, *everys.values()):
+        return None
+    return (f"chunk length is {chunk} steps (logging.chunk_size: {size}): it must divide "
+            f"{', '.join(f'{k} ({v})' for k, v in everys.items())}. Short chunks slow training down; "
+            f"use `every` values that divide each other (e.g. 100, 500, 1000).")
 
 
 def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = None, smoke: bool = False,
@@ -53,7 +71,9 @@ def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = Non
     import jax.random as jr
     import numpy as np
     from .components import build
-    from .manager import RunManager, saved_steps, unwrap_keys
+    from .evaluation import due, eval_rows, pending_finals, run_finals, with_evaluations
+    from .evaluation import summary as eval_summary
+    from .manager import RunManager, saved_steps, unwrap_keys, write_text
 
     project = project or find_project(run_dir)
     say = print if verbose else (lambda *a, **k: None)
@@ -62,14 +82,25 @@ def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = Non
     train_steps = config["train_steps"]
     done = saved_steps(run_dir / "ckpts")
     exp = build(config, project.extra_keys)
+    init_key, train_key = jr.split(jr.key(config["seed"]))
     if done and done[-1] >= train_steps:
         say(f"[run] {run_dir}: already done ({done[-1]} steps)")
         from .manager import load_tree
-        return load_tree(run_dir / "ckpts" / f"step-{done[-1]}.eqx", exp.state_like)
+        state = load_tree(run_dir / "ckpts" / f"step-{done[-1]}.eqx", exp.state_like)
+        saved = load_config(run_dir / "config.yaml")
+        if with_evaluations(saved, config) != saved:   # evals / final changed
+            write_text(run_dir / "config.yaml", dump_config(with_evaluations(saved, config)))
+            if exp.evals:
+                say("[run] evals changed: `realax eval` runs them on the checkpoints of finished runs")
+        todo = pending_finals(exp.finals, run_dir, done[-1])
+        if todo:
+            run_finals(todo, state, train_key, run_dir, done[-1], say=say)
+        return state
 
     logging, ckpts = section(config, "logging"), section(config, "checkpoints")
     chunk = chunk_length(config)
-    init_key, train_key = jr.split(jr.key(config["seed"]))
+    if (msg := chunk_warning(config)) is not None:
+        warnings.warn(msg, stacklevel=2)
 
     say(f"[run] {run_dir} | devices: {jax.devices()} | {'resuming' if done else 'new run'}")
     with RunManager(run_dir, config, project.root, keep_last=ckpts["keep_last"], record_git=not smoke) as mgr:
@@ -98,6 +129,11 @@ def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = Non
                 if rows:
                     last = {k: v for k, v in rows[-1].items() if k not in ("step", "time") and np.ndim(v) == 0}
                 step += n
+                todo = due(exp.evals, step, train_steps)
+                if todo:
+                    eval_out = eval_rows(todo, state, train_key, step, time=round(time.time() - t0, 3))
+                    mgr.log_evals(eval_out)
+                    say(f"[eval] step {step} | {eval_summary(eval_out)}", flush=True)
                 if step % ckpts["every"] == 0 or step == train_steps:
                     mgr.save_checkpoint(step, state)
                     mgr.set_status("running", step)
@@ -118,6 +154,8 @@ def run_one(config: dict[str, Any], run_dir: Path, project: Project | None = Non
             mgr.fail(step, e)
             raise
     say("[run] done")
+    if exp.finals:   # after `done`: a failing script does not fail the training
+        run_finals(exp.finals, state, train_key, run_dir, step, raise_errors=smoke, say=say)
     return state
 
 

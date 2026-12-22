@@ -87,6 +87,11 @@ class BaseTrainer:
 		"""Small summary of a step (scalars), logged by experiments. Override in trainers."""
 		return {}
 
+	def get_solution(self, state: TrainState) -> Any:
+		"""The current solution (params pytree) of a state (bare or IntervenedState): what an
+		evaluation usually tests. Override in trainers."""
+		raise NotImplementedError(f"{type(self).__name__} does not define get_solution.")
+
 	#-------------------------------------------------------------------
 
 	def init_state(self, key: jax.Array) -> Any:

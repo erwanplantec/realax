@@ -92,9 +92,18 @@ def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v)
 
 
+METRIC_FILES = ("metrics.jsonl", "evals.jsonl")   # evals: `<name>/<metric>` columns
+
+
 def metric_columns(run_dir: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """metrics.jsonl as {metric: (steps, values)} (scalar metrics, rows where they were logged)."""
-    f = run_dir / "metrics.jsonl"
+    """metrics.jsonl and evals.jsonl as {metric: (steps, values)} (scalar metrics, rows where they
+    were logged)."""
+    out = dict(_file_columns(run_dir / METRIC_FILES[0]))
+    out.update({k: v for k, v in _file_columns(run_dir / METRIC_FILES[1]).items() if "/" in k})
+    return out
+
+
+def _file_columns(f: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
     def read():
         cols: dict[str, tuple[list, list]] = {}
@@ -109,8 +118,22 @@ def metric_columns(run_dir: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
 
 def last_metrics(run_dir: Path, tail: int = 1 << 16) -> dict[str, float]:
-    """Last logged value of every scalar metric (and "step"), from the end of metrics.jsonl only."""
-    f = run_dir / "metrics.jsonl"
+    """Last logged value of every scalar metric (and "step", that of the training metrics), from
+    the end of metrics.jsonl and evals.jsonl only, and the scalar metrics of the end-of-training
+    scripts (final.yaml, as `<script>/<metric>`)."""
+    out = {}
+    for fname in reversed(METRIC_FILES):
+        out.update(_file_last(run_dir / fname, tail))
+    final = _yaml(run_dir / "final.yaml", {}) or {}
+    if isinstance(final, dict):
+        for name, rec in final.items():
+            metrics = rec.get("metrics") if isinstance(rec, dict) else None
+            if isinstance(metrics, dict):
+                out.update({f"{name}/{k}": v for k, v in metrics.items() if _number(v)})
+    return out
+
+
+def _file_last(f: Path, tail: int) -> dict[str, float]:
 
     def read():
         with f.open("rb") as fh:
@@ -662,7 +685,7 @@ class Index:
                 "slurm": config.get("slurm"), "config": (d / "config.yaml").read_text(),
                 "git": git if isinstance(git, list) else [],
                 "diffs": [f"{rel}/{f.name}" for f in sorted(d.glob("git*.diff"))],
-                "checkpoints": ckpts, "last": last_metrics(d),
+                "checkpoints": ckpts, "last": last_metrics(d), "final": _yaml(d / "final.yaml", {}) or {},
                 "images": [f"{rel}/{f}" for f in self.images(rel)]}
 
     def experiment_details(self, exp: str) -> dict:

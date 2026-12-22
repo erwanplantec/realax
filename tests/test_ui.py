@@ -472,3 +472,18 @@ def test_plot_card_links(client):
     assert len(client.get("/api/board").json()["edges"]) == 3
     assert client.post("/api/board/note", json={"title": "x", "links": ["exp:nope"]}).status_code == 404
     assert not any(n["title"] == "x" for n in client.get("/api/board").json()["nodes"])
+
+
+def test_evals_and_final_in_ui(client, project):
+    d = project / "data" / "es" / "swept" / "popsize=8" / "seed_0"
+    rows = [{"step": s, "time": 1.0, "eval": "test", "test/ret": 10. * s} for s in (5, 10)]
+    (d / "evals.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (d / "final.yaml").write_text(yaml.safe_dump({"plot": {"state": "done", "step": 10, "metrics": {"dist": 0.5}},
+                                                  "bad": {"state": "failed", "step": 10, "error": "boom"}}))
+    c = client.get("/api/curves", params={"path": "es/swept/popsize=8", "key": "test/ret"}).json()
+    assert "test/ret" in c["keys"] and c["keys"].count("time") == 1
+    s0 = next(s for s in c["series"] if s["name"] == "seed_0")
+    assert s0["mean"][-1] == pytest.approx(100.)
+    r = client.get("/api/browse", params={"path": "es/swept/popsize=8/seed_0"}).json()["run"]
+    assert r["last"]["test/ret"] == 100. and r["last"]["plot/dist"] == 0.5 and r["last"]["step"] == 10
+    assert r["final"]["bad"]["error"] == "boom"
