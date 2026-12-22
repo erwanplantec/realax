@@ -1,0 +1,80 @@
+"""`realax` command line.
+
+    realax run <config> [--seeds 0-4] [--combo I] [--task-id T] [--set a.b=v ...] [--list] [--smoke]
+    realax submit <config> [--seeds 0-4] [--combos 1,3] [--set a.b=v ...] [--per-gpu K]
+                           [--max-queued N] [--dry-run] [sbatch options as --option=value]
+
+run:
+  Runs every sweep combo x every seed of --seeds (default 0), one after the other. Finished runs
+  are skipped and interrupted ones resume from their last checkpoint, so the same command also adds
+  seeds / sweep values, or extends runs (higher `train_steps`).
+  --seeds "0-4" | "0,3"  seeds to run (default 0)
+  --combo I              only this sweep combo (see --list)
+  --task-id T            a single run (default: $SLURM_ARRAY_TASK_ID if set, unless --seeds or
+                         --combo is given): combo = T % n_combos, seed = T // n_combos
+  --set a.b=v ...        override config entries; recorded in config.yaml. Mostly for debugging:
+                         a change of protocol deserves its own config.
+  --list                 print the sweep combos and exit
+  --smoke                2 steps of every combo + checkpoint reload, in a temporary folder
+
+Output: <data>/<xx>/<cfg>/[<combo>/]seed_<N>/ (layout: realax.experiment.manager). The project
+(folders, modules registering its components) is read from the [tool.realax] table of the nearest
+pyproject.toml above the config; --import adds modules.
+"""
+import argparse, os, sys
+from pathlib import Path
+
+
+def _common(p: argparse.ArgumentParser):
+    p.add_argument("config", type=Path)
+    p.add_argument("--set", dest="overrides", nargs="*", default=[], metavar="KEY=VALUE")
+    p.add_argument("--import", dest="imports", action="append", default=[], metavar="MODULE",
+                   help="extra module registering components (repeatable)")
+
+
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(prog="realax", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="run (or resume) the runs of a config")
+    _common(run)
+    run.add_argument("--seeds", default=None)
+    run.add_argument("--combo", type=int, default=None)
+    run.add_argument("--task-id", type=int, default=None)
+    run.add_argument("--list", action="store_true")
+    run.add_argument("--smoke", action="store_true")
+
+    sb = sub.add_parser("submit", help="submit the runs of a config as a SLURM job array",
+                        allow_abbrev=False)
+    _common(sb)
+    sb.add_argument("--seeds", default="0")
+    sb.add_argument("--combos", default=None, help="sweep combo indices (default all), e.g. 1,3,5 or 0-5")
+    sb.add_argument("--per-gpu", type=int, default=1)
+    sb.add_argument("--max-queued", type=int, default=None)
+    sb.add_argument("--poll", type=int, default=120)
+    sb.add_argument("--dry-run", action="store_true", help="print the script and the sbatch command only")
+
+    args, unknown = parser.parse_known_args(argv)
+    if args.command == "run" and unknown:
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+
+    from .runner import ConfigChanged, plan, run_experiment, smoke_test
+    try:
+        if args.command == "submit":
+            os.environ.setdefault("JAX_PLATFORMS", "cpu")   # login node: components are only imported
+            from .slurm import submit
+            submit(args.config, args.seeds, args.combos, args.overrides, args.imports, args.per_gpu,
+                   args.max_queued, args.poll, args.dry_run, unknown)
+        elif args.list:
+            print(plan(args.config, args.seeds, args.combo, args.task_id, args.overrides, args.imports).describe())
+        elif args.smoke:
+            smoke_test(args.config, args.overrides, args.imports)
+        else:
+            run_experiment(args.config, args.seeds, args.combo, args.task_id, args.overrides, args.imports)
+    except ConfigChanged as e:
+        sys.exit(f"realax: {e}")
+
+
+if __name__ == "__main__":
+    main()

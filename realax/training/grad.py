@@ -5,7 +5,6 @@ Attributes:
     Params (TYPE): Description
 """
 from .base import BaseTrainer
-from ..logging import Logger
 
 import jax
 import jax.numpy as jnp
@@ -47,8 +46,8 @@ class OptaxTrainer(BaseTrainer):
 		loss_fn: Callable[[Params, jax.Array], Float], 
 		learning_rate: Optional[float]=0.01,
 		opt_kws: Optional[dict]={},
-		logger: Optional[Logger]=None,
-	    progress_bar: Optional[bool]=True):
+	    progress_bar: Optional[bool]=True,
+	    metrics_fn: Optional[Callable]=None):
 		"""Summary
 		
 		Args:
@@ -58,10 +57,10 @@ class OptaxTrainer(BaseTrainer):
 		    loss_fn (Callable[[Params, jax.Array], Float]): Description
 		    learning_rate (Optional[float], optional): Description
 		    opt_kws (Optional[dict], optional): Description
-		    logger (Optional[Logger], optional): Description
+		    metrics_fn (Optional[Callable], optional): extra metrics fn(state, step_data) -> dict
 		    progress_bar (Optional[bool], optional): Description
 		"""
-		super().__init__(epochs, logger=logger, progress_bar=progress_bar)
+		super().__init__(epochs, progress_bar=progress_bar, metrics_fn=metrics_fn)
 		
 		if isinstance(optimizer, str):
 			OPT = getattr(optax, optimizer)
@@ -106,9 +105,14 @@ class OptaxTrainer(BaseTrainer):
 		params = optax.apply_updates(state.params, updates)
 		is_best = loss<state.best_loss
 		bl = jnp.where(is_best, loss, state.best_loss)
-		bp = jax.tree_map(lambda p, bp: jnp.where(is_best, p, bp), state.params, state.best_params)
+		bp = jax.tree.map(lambda p, bp: jnp.where(is_best, p, bp), state.params, state.best_params)
 		return (TrainState(params=params, opt_state=opt_state, epoch=state.epoch+1, best_params=bp, best_loss=bl), 
 				{"loss": loss, "eval_data": eval_data})
+
+	#-------------------------------------------------------------------
+
+	def default_metrics(self, state: TrainState, step_data: Data) -> dict:
+		return {"loss": step_data["loss"], "best_loss": state.best_loss}
 
 	#-------------------------------------------------------------------
 

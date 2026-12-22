@@ -1,323 +1,242 @@
-"""Summary
+"""Wrapper around evosax (>=0.3) evolutionary algorithms.
 
-Deleted Attributes:
-    Data (TYPE): Description
-    Params (TYPE): Description
-    Task (TYPE): Description
-    TaskParams (TYPE): Description
-    TrainState (TYPE): Description
+Conventions (shared with QDTrainer):
+- task(params, key, data) -> (fitness, info); params has the structure of params_like.
+- fitness is maximized by default (maximize=True); evosax itself always minimizes, so
+  the trainer negates fitness before `tell` when maximizing. data["fitness"] is always the
+  raw task output; evosax state fields (best_fitness...) are in evosax's (minimized) sign.
 """
-from ...logging import Logger
 from ..base import BaseTrainer
+from ..utils import average_over_reps, make_population_eval
 
 import jax
 import jax.numpy as jnp
 import jax.random as jr
-from jax.experimental.shard_map import shard_map as shmap
-from jax.sharding import Mesh, PartitionSpec as P
-from jax.experimental import mesh_utils
-import evosax as ex
+from jax.flatten_util import ravel_pytree
+from evosax.algorithms import algorithms as ALGORITHMS
+from evosax.algorithms.base import EvolutionaryAlgorithm
+from evosax.algorithms.population_based.base import PopulationBasedAlgorithm
 from typing import Any, Callable, Dict, Optional, TypeAlias, Union, Tuple
 from jaxtyping import Float, PyTree
 
-TrainState: TypeAlias  = ex.EvoState
-Params: TypeAlias  = PyTree
-Data: TypeAlias  = PyTree
-TaskParams: TypeAlias  = PyTree
-Task: TypeAlias  = Callable
+TrainState: TypeAlias = PyTree
+Params: TypeAlias = PyTree
+Data: TypeAlias = PyTree
 RandomKey: TypeAlias = jax.Array
+Task: TypeAlias = Callable[[Params, RandomKey, Data], Tuple[Float, Data]]
+
+
+def create_strategy(name: str, popsize: int, solution: Params, **kwargs) -> EvolutionaryAlgorithm:
+	"""Instantiate the evosax algorithm `name` (e.g "CMA_ES", "Open_ES", "SimpleGA")."""
+	if name not in ALGORITHMS:
+		raise ValueError(f"unknown evosax algorithm {name!r}, available: {sorted(ALGORITHMS)}")
+	return ALGORITHMS[name](population_size=popsize, solution=solution, **kwargs)
+
 
 class EvosaxTrainer(BaseTrainer):
-	
-	"""
-	Attributes:
-	    es_params (TYPE): Description
-	    fitness_shaper (TYPE): Description
-	    n_devices (TYPE): Description
-	    params_shaper (TYPE): Description
-	    strategy (TYPE): Description
-	    task (TYPE): Description
-	
-	Deleted Attributes:
-	    multi_device_mode (TYPE): Description
-	"""
 	#-------------------------------------------------------------------
-	strategy: ex.Strategy
-	es_params: ex.EvoParams
-	params_shaper: ex.ParameterReshaper
+	strategy: EvolutionaryAlgorithm
+	es_params: Any
+	params_like: Params
 	task: Task
-	fitness_shaper: ex.FitnessShaper
+	maximize: bool
+	init_std: float
 	n_devices: int
 	#-------------------------------------------------------------------
 
 	def __init__(
-		self, 
+		self,
 		train_steps: int,
-		strategy: Union[ex.Strategy, str],
-		task: Callable[[Params, RandomKey, Data], Tuple[Float,Data]],
-		params_like: Optional[Params]=None,
-		params_shaper: Optional[ex.ParameterReshaper]=None,
+		strategy: Union[EvolutionaryAlgorithm, str],
+		task: Task,
+		params_like: Params,
 		popsize: Optional[int]=None,
-		fitness_shaper: Optional[ex.FitnessShaper]=ex.FitnessShaper(maximize=True),
-		es_kws: Optional[Dict[str, Any]]={},
-		es_params: Optional[ex.EvoParams]=None,
+		maximize: bool=True,
+		es_kws: Optional[Dict[str, Any]]=None,
+		es_params: Optional[Any]=None,
 		eval_reps: int=1,
-		logger: Optional[Logger]=None,
-	    progress_bar: Optional[bool]=False,
-	    n_devices: int=1):
-		"""Summary
-		
+		init_std: float=0.1,
+		progress_bar: Optional[bool]=False,
+		n_devices: int=1,
+		metrics_fn: Optional[Callable]=None):
+		"""
 		Args:
 		    train_steps (int): number of training steps (generations)
-		    strategy (Union[ex.Strategy, str]): string specifying one of evosax implemented strategies or directly a 
-		    	strategy following evosax API
-		    task (Callable[[Params, RandomKey, Data], Tuple[Float, Data]]): task (i.e fitness function)
-		    params_like (Optional[Params], optional): Tree definition of parameters to be evolved 
-		    	(if not specified, a ParameterReshaper must be given as 'params_shaper')
-		    params_shaper (Optional[ex.ParameterReshaper], optional): Description
-		    popsize (Optional[int], optional): population size
-		    fitness_shaper (Optional[ex.FitnessShaper], optional): fitness modificator, by default fitness is minimized
-		    es_kws (Optional[Dict[str, Any]], optional): keyword arguments to be passer to the es if specified as a string in 'strategy'
-		    es_params (Optional[ex.EvoParams], optional): optional parameters for the strategy
-		    eval_reps (int, optional): number of evaluations per individual (Monte-carlo trials, useful only if task is stochastic)
-		    logger (Optional[Logger], optional): optional logger
-		    progress_bar (Optional[bool], optional): specifies if a progress bar is displayed during training
-		    n_devices (int, optional): number of devices to parallelize training over
+		    strategy (Union[EvolutionaryAlgorithm, str]): name of an evosax algorithm (key of
+		    	evosax.algorithms.algorithms) or an algorithm following the evosax API
+		    task (Task): fitness function task(params, key, data) -> (fitness, info)
+		    params_like (Params): parameters pytree. Its value is the initial mean of
+		    	distribution-based algorithms and the center of the initial population of
+		    	population-based ones
+		    popsize (Optional[int]): population size (required if strategy is a string)
+		    maximize (bool): if fitness is maximized (default) or minimized
+		    es_kws (Optional[Dict[str, Any]]): kwargs for the algorithm if strategy is a string
+		    	(e.g fitness_shaping_fn, optimizer, std_schedule)
+		    es_params (Optional[Any]): algorithm params (default: strategy.default_params)
+		    eval_reps (int): number of evaluations per individual, fitness is averaged
+		    init_std (float): std of the gaussian noise around params_like of the initial
+		    	population (population-based algorithms only)
+		    progress_bar (Optional[bool]): if a progress bar is displayed during training
+		    n_devices (int): number of devices to split the population over (popsize must
+		    	be divisible by n_devices)
+		    metrics_fn (Optional[Callable]): extra metrics fn(state, step_data) -> dict
 		"""
-		super().__init__(train_steps=train_steps, 
-						 logger=logger, 
-						 progress_bar=progress_bar)
+		super().__init__(train_steps=train_steps, progress_bar=progress_bar, metrics_fn=metrics_fn)
 
-		if params_like is None:
-			assert params_shaper is not None, "one of params_like or params_shaper must be given"
-			self.params_shaper = params_shaper
-		else:
-			self.params_shaper = ex.ParameterReshaper(params_like)
-		
+		self.params_like = params_like
 		if isinstance(strategy, str):
-			assert popsize is not None
-			self.strategy = self.create_strategy(strategy, popsize, self.params_shaper.total_params, **es_kws) # type: ignore
+			assert popsize is not None, "popsize must be given when strategy is a string"
+			self.strategy = create_strategy(strategy, popsize, params_like, **(es_kws or {}))
 		else:
 			self.strategy = strategy
 
-		if es_params is None:
-			self.es_params = self.strategy.default_params
-		else:
-			self.es_params = es_params
-
-		if eval_reps > 1:
-			def _eval_fn(p: Params, k: jax.Array, tp: Optional[PyTree]=None):
-				fit, info = jax.vmap(task, in_axes=(None,0,None))(p, jr.split(k,eval_reps), tp)
-				return jnp.mean(fit), info
-			self.task = _eval_fn
-		else :
-			self.task = task
-
-		if fitness_shaper is None:
-			self.fitness_shaper = ex.FitnessShaper()
-		else:
-			self.fitness_shaper = fitness_shaper
-
+		self.es_params = self.strategy.default_params if es_params is None else es_params
+		self.task = average_over_reps(task, eval_reps)
+		self.maximize = maximize
+		self.init_std = init_std
 		self.n_devices = n_devices
+		self._eval = make_population_eval(self.task, n_devices)
 
 	#-------------------------------------------------------------------
 
-	def train_step(self, state: TrainState, key: jax.Array, data: Optional[TaskParams]=None) -> Tuple[TrainState, Data]:
-		"""Summary
-		
-		Args:
-		    state (TrainState): Description
-		    key (jax.Array): Description
-		    data (Optional[TaskParams], optional): Description
-		
-		Returns:
-		    Tuple[TrainState, Data]: Description
-		"""
-		ask_key, eval_key = jr.split(key, 2)
+	@property
+	def is_population_based(self) -> bool:
+		return isinstance(self.strategy, PopulationBasedAlgorithm)
+
+	#-------------------------------------------------------------------
+
+	def _to_evosax(self, fitness: jax.Array) -> jax.Array:
+		"""Fitness in evosax convention (minimized)."""
+		return -fitness if self.maximize else fitness
+
+	#-------------------------------------------------------------------
+
+	def train_step(self, state: TrainState, key: jax.Array, data: Optional[Data]=None) -> Tuple[TrainState, Data]:
+		ask_key, eval_key, tell_key = jr.split(key, 3)
 		x, state = self.strategy.ask(ask_key, state, self.es_params)
 		fitness, eval_data = self.eval(x, eval_key, data)
-		f = self.fitness_shaper.apply(x, fitness)
-		state = self.strategy.tell(x, f, state, self.es_params)
-		return state, {"fitness": fitness, "eval_data": eval_data} #TODO def best as >=
+		state, _ = self.strategy.tell(tell_key, x, self._to_evosax(fitness), state, self.es_params)
+		return state, {"fitness": fitness, "eval_data": eval_data}
 
 	#-------------------------------------------------------------------
 
-	def eval_single(self, x: jax.Array, key: jax.Array, data: Data|None=None):
+	def default_metrics(self, state: TrainState, step_data: Data) -> Dict[str, jax.Array]:
+		"""Statistics of the raw fitness of the generation, and best fitness so far (raw sign)."""
+		f = step_data["fitness"]
+		best = -state.best_fitness if self.maximize else state.best_fitness
+		return {"fitness_mean": f.mean(), "fitness_max": f.max(), "fitness_min": f.min(),
+				"fitness_std": f.std(), "best_fitness": best}
+
+	#-------------------------------------------------------------------
+
+	def eval(self, x: Params, key: jax.Array, data: Optional[Data]=None) -> Tuple[jax.Array, Data]:
+		"""Evaluates a population x (pytree with leading population axis)."""
+		return self._eval(x, key, data)
+
+	#-------------------------------------------------------------------
+
+	def eval_single(self, x: Params, key: jax.Array, data: Optional[Data]=None):
 		return self.task(x, key, data)
 
 	#-------------------------------------------------------------------
 
-	def eval(self, *args, **kwargs):
-		"""Summary
-		
-		Args:
-		    *args: Description
-		    **kwargs: Description
-		
-		Returns:
-		    TYPE: Description
-		
-		No Longer Raises:
-		    ValueError: Description
-		"""
-		if self.n_devices == 1:
-			return self._eval(*args, **kwargs)
-		else:
-			return self._eval_shmap(*args, **kwargs)
-
-	#-------------------------------------------------------------------
-
-	def _eval(self, x: jax.Array, key: RandomKey, data: Data)->Tuple[jax.Array, PyTree]:
-		"""Summary
-		
-		Args:
-		    x (jax.Array): Description
-		    key (RandomKey): Description
-		    data (Data): Description
-		
-		Returns:
-		    Tuple[jax.Array, PyTree]: Description
-		
-		Deleted Parameters:
-		    task_params (PyTree): Description
-		"""
-		params = self.params_shaper.reshape(x)
-		_eval = jax.vmap(self.task, in_axes=(0, 0, None))
-		return _eval(params, jr.split(key, x.shape[0]), data)
-
-	#-------------------------------------------------------------------
-
-	def _eval_shmap(self, x: jax.Array, key: jax.Array, data: Data)->Tuple[jax.Array, PyTree]:
-		"""Summary
-		
-		Args:
-		    x (jax.Array): Description
-		    key (jax.Array): Description
-		    task_params (PyTree): Description
-		
-		Returns:
-		    Tuple[jax.Array, PyTree]: Description
-		"""
-		devices = mesh_utils.create_device_mesh((self.n_devices,))
-		device_mesh = Mesh(devices, axis_names=("p"))
-
-		_eval = lambda x, k, d: self.task(self.params_shaper.reshape_single(x), k, d)
-		batch_eval = jax.vmap(_eval, in_axes=(0,None,None))
-		sheval = shmap(batch_eval, 
-					   mesh=device_mesh, 
-					   in_specs=(P("p",), P(), P()),
-					   out_specs=(P("p"), P("p")),
-					   check_rep=False)
-
-		return sheval(x, key, data)
+	def initial_population(self, key: jax.Array) -> Params:
+		"""params_like + init_std * N(0, I), shape (popsize, ...)."""
+		flat, unravel = ravel_pytree(self.params_like)
+		noise = jr.normal(key, (self.strategy.population_size, flat.shape[0])) * self.init_std
+		return jax.vmap(unravel)(flat[None] + noise)
 
 	#-------------------------------------------------------------------
 
 	def initialize(self, key: jax.Array, **kwargs) -> TrainState:
-		"""Summary
-		
-		Args:
-		    key (jax.Array): Description
-		    **kwargs: Description
-		
-		Returns:
-		    TrainState: Description
 		"""
-		state = self.strategy.initialize(key, self.es_params)
-		state = state.replace(**kwargs)
-		return state
+		Initializes the algorithm state. Population-based algorithms are initialized from an
+		evaluated initial population (see initial_population). kwargs replace state fields.
+		"""
+		if self.is_population_based:
+			pop_key, eval_key, init_key = jr.split(key, 3)
+			population = self.initial_population(pop_key)
+			fitness, _ = self.eval(population, eval_key, None)
+			state = self.strategy.init(init_key, population, self._to_evosax(fitness), self.es_params)
+		else:
+			state = self.strategy.init(key, self.params_like, self.es_params)
+		return state.replace(**kwargs)
 
 	#-------------------------------------------------------------------
 
-	def create_strategy(self, name: str, popsize: int, num_dims: int, **kwargs)->ex.Strategy:
-		"""Summary
-		
-		Args:
-		    name (str): Description
-		    popsize (int): Description
-		    num_dims (int): Description
-		    **kwargs: Description
-		
-		Returns:
-		    ex.Strategy: Description
-		"""
-		ES = getattr(ex, name)
-		es = ES(popsize=popsize, num_dims=num_dims, **kwargs)
-		return es
+	def get_solution(self, state: TrainState) -> Params:
+		"""Current solution as a params pytree: the mean of distribution-based algorithms,
+		the best solution found for population-based ones."""
+		if self.is_population_based:
+			return self.strategy.get_best_solution(state)
+		return self.strategy.get_mean(state)
 
 	#-------------------------------------------------------------------
 
-	def train__(self, state: TrainState, key: jax.Array, data: Optional[Data] = None, 
+	def train__(self, state: TrainState, key: jax.Array, data: Optional[Data] = None,
 		jit_eval: bool=True, vmap_eval: bool=True, jit_ask: bool=True, jit_tell: bool=True) -> TrainState:
-
-		if vmap_eval: 
+		"""
+		Python loop over generations, each of ask / eval / tell optionally jitted, and eval
+		optionally not vmapped (a python loop over individuals): allows non jittable or non
+		vmappable tasks.
+		"""
+		if vmap_eval:
 			eval_fn = lambda x, k, d: self.eval(x, k, d)[0]
 		else:
 			def eval_fn(xs, key, data=None):
-				fs = jnp.zeros(xs.shape[0])
-				keys = jr.split(key, xs.shape[0])
-				for i, (x, key) in enumerate(zip(xs, keys)):
-					f, _ = self.eval_single(x, key, data)
-					fs = fs.at[i].set(f)
-				return fs
+				popsize = jax.tree.leaves(xs)[0].shape[0]
+				keys = jr.split(key, popsize)
+				fs = [self.eval_single(jax.tree.map(lambda l: l[i], xs), keys[i], data)[0]
+					  for i in range(popsize)]
+				return jnp.stack(fs)
 
 		eval_fn = jax.jit(eval_fn) if jit_eval else eval_fn
 		ask_fn = jax.jit(self.strategy.ask) if jit_ask else self.strategy.ask
 		tell_fn = jax.jit(self.strategy.tell) if jit_tell else self.strategy.tell
-		
-		for step in range(self.train_steps):
 
-			key, ask_key, eval_key = jr.split(key, 3)
+		steps = range(self.train_steps)
+		if self.progress_bar:
+			from tqdm import tqdm
+			steps = tqdm(steps)
+		for i in steps:
+			# same keys as train_step: same results as the other loops
+			ask_key, eval_key, tell_key = jr.split(jr.fold_in(key, i), 3)
 			x, state = ask_fn(ask_key, state, self.es_params)
-			fitness = self.eval(x, eval_key, data)
-			f = self.fitness_shaper.apply(x, fitness)
-			state = tell_fn(x, f, state, self.es_params)
+			fitness = eval_fn(x, eval_key, data)
+			state, _ = tell_fn(tell_key, x, self._to_evosax(fitness), state, self.es_params)
 
 		return state
 
 
 
 def evolve(
-	prms: Params, 
-	fitness_fn: Callable, 
-	key: jax.Array, 
-	popsize: int=64, 
-	strategy:Union[ex.Strategy, str] ="OpenES", 
-	steps: int=1024, 
-	use_scan: bool=True, 
-	**kwargs)->Tuple[Params,ex.EvoState,Data]|Tuple[Params,ex.EvoState]:
+	prms: Params,
+	fitness_fn: Callable,
+	key: jax.Array,
+	popsize: int=64,
+	strategy: Union[EvolutionaryAlgorithm, str]="Open_ES",
+	steps: int=1024,
+	use_scan: bool=True,
+	**kwargs)->Tuple[Params,TrainState,Data]|Tuple[Params,TrainState]:
 	"""handy function to quickly evolve some parameters wrt a fitness function
-	
+
 	Args:
-	    prms (Params): tree definition of parameters to evolve
-	    fitness_fn (Callable): fitness function 
+	    prms (Params): initial parameters (see EvosaxTrainer params_like)
+	    fitness_fn (Callable): fitness function
 	    key (jax.Array): rng key
 	    popsize (int, optional): population size
-	    strategy (Union[ex.Strategy, str], optional): es strategy to use
+	    strategy (Union[EvolutionaryAlgorithm, str], optional): evosax algorithm to use
 	    steps (int, optional): number of training steps
 	    use_scan (bool, optional): wether training loop is done with as scan or fori_loop
-	    **kwargs: optional keyword args to be passed to EvosaxTrainer (e.g logger, fitness_shaper)
-	
+	    **kwargs: optional keyword args to be passed to EvosaxTrainer (e.g maximize, eval_reps)
+
 	Returns:
-	    Tuple[Params, ex.EvoState, Data] | Tuple[Params, ex.EvoState]
+	    (evolved params, final state, data) if use_scan else (evolved params, final state)
 	"""
-	ps = ex.ParameterReshaper(prms, verbose=False)
 	es = EvosaxTrainer(steps, strategy, fitness_fn, params_like=prms, popsize=popsize, **kwargs)
 	if use_scan:
 		state, data = es.init_and_train(key)
-		evolved_prms = ps.reshape_single(state.mean)
-		return evolved_prms, state, data
+		return es.get_solution(state), state, data
 	else:
 		state = es.init_and_train_(key)
-		evolved_prms = ps.reshape_single(state.mean)
-		return evolved_prms, state
-
-
-
-
-
-
-
-
-
-
+		return es.get_solution(state), state

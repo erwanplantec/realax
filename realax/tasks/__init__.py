@@ -1,47 +1,33 @@
+# optional backends: only a missing dependency is ignored
 try:
 	from ._brax import BraxTask
-except:
+except ImportError:
 	pass
 try:
 	from ._gymnax import GymnaxTask
-except:
+except ImportError:
 	pass
 try:
 	from ._kheperax import KheperaxTask
-except :
-	print("kheperax could not be loaded")
+except ImportError:
 	pass
 from .utils import MultiTaskAggregator
 
 def make(env: str, *args, **kwargs):
-	"""Make a task given by env name
-	
-	Args:
-	    env (str): name of the environment to be created
-	    *args: Description
-	    **kwargs: Description
-	
-	Returns:
-	    TYPE: Description
+	"""Make a task given by env name, trying brax, gymnax then kheperax.
 	
 	Raises:
-	    ValueError: Description
+	    ValueError: if no available backend can create the environment
 	"""
-	try :
-		tsk = BraxTask(env, *args, **kwargs) #type:ignore
-	except:
-		pass
-
-	try:
-		tsk = GymnaxTask(env, *args, **kwargs) #type:ignore
-	except:
-		pass
-
-	try: 
-		tsk = KheperaxTask(env, *args, **kwargs) #type:ignore
-	except:
-		raise ValueError(f"environment : {env} could not be created")
-	return tsk
+	for name in ("BraxTask", "GymnaxTask", "KheperaxTask"):
+		Task = globals().get(name)
+		if Task is None:
+			continue
+		try:
+			return Task(env, *args, **kwargs)
+		except Exception:
+			pass
+	raise ValueError(f"environment : {env} could not be created")
 
 
 ENV_SPACES = {
@@ -72,3 +58,5 @@ def get_env_dimensions(env: str):
 		#TODO
 		raise NotImplementedError(f"no dimensions given for {env}")
 	return dims
+from . import policies
+from .policies import MLPPolicy

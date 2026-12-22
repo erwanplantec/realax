@@ -1,29 +1,23 @@
 # Realax
-Set of wrappers and utilities for RL / evolutionary optimization / gradient optimization in JAX.
+Set of wrappers and utilities for evolutionary optimization / gradient optimization in JAX, and local experiment management (YAML configs, sweeps, seeds, run folders, resuming, SLURM).
 
 # Install
 
-to install just clone the repo and then:
+Dependencies are managed with [uv](https://docs.astral.sh/uv/):
 
 ```
 cd realax
-python -m build
-pip install dist/realax-0.0.2-py3-none-any.whl
+uv sync                 # core: jax, equinox, optax, evosax
+uv sync --all-extras    # + rl (brax, gymnax), qd (qdax, kheperax)
+uv run pytest tests     # tests
 ```
 
-Requirments are not handled by the package so far. It has been tested with JAX 0.4.28 (when installing jax , make sure that the PJRT plugin is not installed or remove it). 
-Realax depends on the following libraries (you can install last versions for all, seem to work):
-1. evosax
-2. optax
-3. gymnax
-4. brax
-5. tqdm
-6. wandb
+jax is pinned to 0.11.2 (CUDA 12 on Linux, Metal through `jax-graft` on Apple silicon; `JAX_PLATFORMS=cpu` to use the CPU). realax uses evosax >= 0.3 and qdax >= 0.5.
 
 
 # Training
 
-realax implements few wrappers allowing to optimize your models w.r.t to some tasks (i.e fitness/loss function) in a few lines and manage logging data to wandb while taking advantage of JAX acceleration.  
+realax implements few wrappers allowing to optimize your models w.r.t to some tasks (i.e fitness/loss function) in a few lines while taking advantage of JAX acceleration.  
 
 ## ES
 
@@ -31,7 +25,6 @@ realax implements wrappers around evosax managing training loops and data collec
 
 ```python
 import realax as rx
-import evosax as ex
 import jax.random as jr
 import jax.numpy as jnp
 
@@ -48,12 +41,12 @@ dims = 2
 prms = jnp.zeros((dims,))
 
 # 3. Instantiate your trainer
-trainer = rx.Evosaxtrainer(
+trainer = rx.EvosaxTrainer(
 	train_steps=32, # number of training steps
-	strategy="CMA_ES", #srategy to use: either a string corresponfing to one of evosax implemented strategy or a strategy following evosax API
+	strategy="CMA_ES", # name of an evosax algorithm (see evosax.algorithms.algorithms) or an algorithm following evosax API
 	task=rastrigin,
-	params_like=prms,  # structure of parameters (value is not used)	
-	fitness_shaper=ex.FitnessShaper(maximize=False), #set to true if score should be maximized
+	params_like=prms,  # initial parameters: initial mean (distribution-based) or center of the initial population (population-based)
+	maximize=False, # fitness is maximized by default
 	popsize=32,  # es population size
 	eval_reps=1, # number of evaluation per indiviual (results are averages to get the individual fitness)
 	n_devices=1. # number of devices to parallelize training over
@@ -62,20 +55,23 @@ trainer = rx.Evosaxtrainer(
 # 3. Run es and colect data
 final_es_state, data = trainer.init_and_train(jr.key(1))
 
-# training loop can also be unrolled with fori_loop instead of scan allowing to save lot of memory (better when combined with wandb logging)
-final_es_state = trainer.init_and_train_(jr.key(1)) # use fori_loop instaead of
+# training loop can also be unrolled with fori_loop instead of scan allowing to save lot of memory
+final_es_state = trainer.init_and_train_(jr.key(1)) # use fori_loop instead of scan
 ```
-EvosaxTriner can use any evosax strategy by either passing the name of the strategy or an actual instance of it as the `strategy` argument. It can also manage any strategy following the evosax API.
+EvosaxTrainer can use any evosax strategy by either passing the name of the strategy or an actual instance of it as the `strategy` argument. It can also manage any strategy following the evosax API. Options of a strategy given by name (e.g `fitness_shaping_fn`, `optimizer`) are passed with `es_kws`. `trainer.get_solution(state)` returns the current solution as a pytree (mean of distribution-based algorithms, best solution of population-based ones).
+
+A third loop, `init_and_train__`, runs a python for loop over generations; for ES, `trainer.train__(state, key, jit_eval=False, vmap_eval=False)` allows non jittable / non vmappable tasks.
 
 realax also provide a shorthand function to evolve parameters
 
 ```python
-evolved_prms, final_es_state, data = evolve(
+evolved_prms, final_es_state, data = rx.evolve(
 	prms, 
 	rastrigin,
 	jr.key(1),
 	popsize=32,
-	strategy="DES",
+	strategy="CMA_ES",
+	maximize=False,
 )
 ```
 
@@ -129,64 +125,66 @@ params, final_state, data = rx.optimize(
 # Tasks
 
 realax provides some wrappers for rl environments for them to be used with realax trainers. So far we have wrappers for gymnax environments with `GymnaxTask` and brax envs with `BraxTask`.
-An example optimizing an mlp in a brax environment is given in the logging section. As for trainers, envs to be used can be specified with a string corresponding to one of brax/gymnax envs. However, an instance of an environment can also be passed so one can easily use custom environments following one of brax or gymnax apis.
-Policies to be optimized on these tasks should inherit from `realax.tasks.rl_policy.BasePolicy` (or at least implement the `__call__` and `initialize` methods with the same signatures).
+An example optimizing an mlp in a brax environment is given in `examples/es_brax.py`. As for trainers, envs to be used can be specified with a string corresponding to one of brax/gymnax envs. However, an instance of an environment can also be passed so one can easily use custom environments following one of brax or gymnax apis.
+Policies to be optimized on these tasks implement `__call__(obs, policy_state, key) -> (action, policy_state)` and `initialize(key) -> policy_state`, like `realax.MLPPolicy`.
 
-# Logging
+# Experiments
 
-realax provides logging utilities allowing to save checkpoints during trainng and logging data to wandb. 
+`realax.experiment` runs experiments defined by YAML configs and keeps everything in plain files (no external service). One config = one experiment = every sweep combo × every seed. See `examples/project` for a complete project.
+
+A project declares its settings in its `pyproject.toml`, and registers its components in registries that configs select with `which:`:
+
+```toml
+[tool.realax]
+imports = ["components"]   # modules registering the project's components
+```
 
 ```python
-import realax as rx
-from realax.tasks import ENV_SPACES
+# components.py
+import realax.experiment as rxe
 
-env_name = "reacher"
-obs_dims, action_dims, _ = ENV_SPACES[env_name]
-
-mlp_width = 32
-mlp_depth=2
-policy = rx.tasks.rl_policy.MLPPolicy(obs_dims, action_dims, mlp_width, mlp_depth, key=jr.key(1))
-params, statics = eqx.partition(policy, eqx.is_array)
-mdl_factory = lambda prms: eqx.combine(prms, statics)
-
-task = rx.BraxTask(
-	env_name, 
-	500, # max number of env steps
-	mdl_factory, #function taking as input parameters and returning the model
-	data_fn=lambda x:x, 
-)
-
-logger = rx.Logger(
-	wandb_log=True, # if data should be logged to wandb
-	metrics_fn=rx.training.log.default_es_metrics, # will log min, max and mean firness and ckpt current es mean
-	ckpt_file="../ckpts_ex/es", 
-	ckpt_freq=50)
-
-config = {
-	"mlp_width": mlp_width,
-	"mlp_depth": mlp_depth,
-	"env": env_name
-}
-
-logger.init(project="es_brax_example", config=config) #useful only if logging to wandb
-evolved_policy, state = rx.evolve(										#type:ignore
-	params, 
-	task, 
-	key=jr.key(2), 
-	strategy="DES",
-	popsize=32,
-	eval_reps=3, #number of evaluations per individual
-	steps=256, 
-	use_scan=False, # avoid using scan for memory
-	fitness_shaper=ex.FitnessShaper(maximize=True),  #tell algorithm we want to maximize fitness (default is minimizing)
-	logger=logger
-)
-logger.finish()
+@rxe.TASKS.register("rastrigin")
+def rastrigin(model_factory):
+    def task(params, key, data=None):
+        x = model_factory(params)
+        return 10. * x.shape[0] + jnp.sum(x**2 - 10. * jnp.cos(2 * jnp.pi * x)), {}
+    return task
 ```
+
+```yaml
+# configs/es/rastrigin.yml
+train_steps: 500
+policy:  {which: array, shape: [10], init: constant, value: 3.0}   # parameters to optimize
+task:    {which: rastrigin}                                        # built with the policy's model_factory
+trainer: {which: es, strategy: CMA_ES, popsize: 64, maximize: false}
+checkpoints: {every: 100, keep_last: 1}
+sweep_on:
+  trainer:
+    strategy: [CMA_ES, SNES]
+```
+
+```
+uv run realax run configs/es/rastrigin.yml --seeds 0-4     # all combos x seeds; resumes / skips finished runs
+uv run realax run configs/es/rastrigin.yml --list          # combos
+uv run realax run configs/es/rastrigin.yml --smoke         # 2 steps of every combo, nothing written
+uv run realax submit configs/es/rastrigin.yml --seeds 0-4  # SLURM job array (settings in [tool.realax.slurm])
+```
+
+Runs are written to `data/es/rastrigin/<combo>/seed_<N>/`: `config.yaml` (resolved config), `git.yaml` and `git.diff` (provenance), `metrics.jsonl` (the trainer's metrics, one row per step), `ckpts/step-<S>.eqx` and `status.yaml`. Training runs in jitted chunks; metrics and checkpoints are written between chunks. Read runs back with
+
+```python
+run = rxe.load_run("data/es/rastrigin/strategy=CMA_ES/seed_0")
+run.metrics             # DataFrame
+run.load_checkpoint()   # last train state
+run.solution()          # evolved parameters
+```
+
+Built-in components: policies `array`, `mlp`; tasks `brax`, `gymnax`, `kheperax`; trainers `es`, `qd`, `grad`; qd emitter `mixing`. Project registries (`rxe.Registry("intervention")`) add their own config sections.
 
 # TODO:
 - utilities for easily using non-jittable functions (uncompiled training/env loops, callback utilities)
 - Jumanji wrapper
 - Fix the data collection issues for brax tasks
+- RL trainers (`realax.training.rl`: PPO, DDPG) are not ported to the current library versions yet
 
 

@@ -1,0 +1,13 @@
+# A minimal realax project: run from this folder with
+#   uv run realax run configs/es/rastrigin.yml --seeds 0-2
+[project]
+name = "realax-example-project"
+version = "0.0.0"
+requires-python = ">=3.13"
+
+[tool.realax]
+imports = ["components"]   # registers the tasks below
+
+[tool.realax.slurm]
+options = { gpus = 1, cpus-per-task = 4, mem = "16G", time = "01:00:00" }
+setup = ["uv sync --locked"]

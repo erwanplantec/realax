@@ -5,7 +5,6 @@ from jaxtyping import Float, PyTree
 from ..training import EvosaxTrainer
 
 import equinox as eqx
-import evosax as ex
 
 #-------------------------------------------------------------------
 InnerParams: TypeAlias = PyTree
@@ -66,7 +65,7 @@ class MetaEvoTask:
 			prms = eqx.combine(outer_prms, inner_prms)
 			return self.inner_task(prms, key, data)
 		trainer = EvosaxTrainer(self.inner_steps, self.inner_es, task, self.inner_prms_like, 
-								popsize=self.inner_pop, fitness_shaper=ex.FitnessShaper(maximize=True), 
+								popsize=self.inner_pop, maximize=True, 
 								eval_reps=self.inner_eval_reps)
 		state, data = trainer.init_and_train(key)
 		return state, data

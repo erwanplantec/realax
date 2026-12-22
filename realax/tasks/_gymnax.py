@@ -70,9 +70,11 @@ class GymnaxTask(eqx.Module):
 			rng, rng_step, rng_net = jax.random.split(rng, 3)
 			
 			action, policy_state = model(obs, policy_state, rng_net)
-			next_obs, next_state, reward, done, _ = self.env.step(
+			# gymnax >= 1.1: (obs, state, reward, terminated, truncated, info)
+			next_obs, next_state, reward, terminated, truncated, _ = self.env.step(
 				rng_step, state, action, self.env_params
 			)
+			done = jnp.logical_or(terminated, truncated)
 			new_cum_reward = cum_reward + reward * valid_mask
 			new_valid_mask = valid_mask * (1 - done)
 			carry = [

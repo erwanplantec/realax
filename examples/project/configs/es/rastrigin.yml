@@ -1,0 +1,29 @@
+# ES on a 10-dimensional rastrigin, sweeping over the strategy.
+train_steps: 500
+
+policy:
+  which: array
+  shape: [10]
+  init: constant
+  value: 3.0
+
+task:
+  which: rastrigin
+
+trainer:
+  which: es
+  strategy: CMA_ES
+  popsize: 64
+  maximize: false
+
+logging:
+  every: 1
+  chunk_size: 100
+
+checkpoints:
+  every: 100
+  keep_last: 1
+
+sweep_on:
+  trainer:
+    strategy: [CMA_ES, SNES, Sep_CMA_ES]

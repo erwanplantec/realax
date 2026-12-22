@@ -230,14 +230,14 @@ class PPO(BaseTrainer):
         batch = (transitions, advantages, targets) # (num_envs,num_steps,...)
         batch_size = self.cfg.num_envs*self.cfg.num_steps
         permutation = jr.permutation(key_perm, batch_size)
-        shuffled_batch = jax.tree_util.tree_map(
+        shuffled_batch = jax.tree.map(
             lambda x: jnp.take(
                 jnp.reshape(x, (-1, *x.shape[2:])),
                 permutation, 
                 axis=0), 
             batch)
         assert self.cfg.num_minibatches * self.cfg.minibatch_size == self.cfg.num_envs * self.cfg.num_steps
-        minibatches = jax.tree_util.tree_map(lambda x: x.reshape((self.cfg.num_minibatches, self.cfg.minibatch_size, *x.shape[1:])), shuffled_batch)
+        minibatches = jax.tree.map(lambda x: x.reshape((self.cfg.num_minibatches, self.cfg.minibatch_size, *x.shape[1:])), shuffled_batch)
         train_state, losses = jax.lax.scan(
             self._update_minibatch, 
             train_state,

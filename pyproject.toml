@@ -2,8 +2,8 @@
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["realax","realax.training","realax.tasks","realax.logging", "realax.training.evo", "realax.training.rl"]
+[tool.setuptools.packages.find]
+include = ["realax*"]
 
 [project]
 name = "realax"
@@ -13,12 +13,50 @@ authors = [
 ]
 description = "Real lab jax utils"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.13"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
+dependencies = [
+    # same jax everywhere (as in EcoEvoDevoNoise): CUDA 12 on Linux, jax-graft (Metal) on Apple silicon
+    "jax==0.11.2 ; sys_platform != 'linux'",
+    "jax[cuda12]==0.11.2 ; sys_platform == 'linux'",
+    "jax-graft>=0.0.5 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "equinox>=0.13.2",
+    "jaxtyping",
+    "optax>=0.2.6",
+    "evosax",
+    "tqdm>=4.67.1",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+realax = "realax.experiment.cli:main"
+
+[project.optional-dependencies]
+rl = [
+    "brax",
+    # brax 0.14 reads MjModel.geom_solmix, removed in mujoco 4
+    "mujoco<4",
+    "mujoco-mjx<4",
+    "gymnax",
+    "distrax",
+    "chex",
+    "flax",
+    "matplotlib",
+]
+qd = [
+    "qdax>=0.5.0",
+    "kheperax>=0.2.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/erwanplantec/realax"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pandas>=2.3",
+]

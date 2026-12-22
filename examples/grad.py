@@ -21,11 +21,12 @@ trainer = rx.OptaxTrainer(
 	epochs=64,
 	optimizer="adamw",
 	initializer=initializer,
-	loss_fn=rastrigin
+	loss_fn=rastrigin,
+	learning_rate=1e-2,
 )
 
 # 4. Optimize params
-final_state, data = trainer.init_and_train(prms, rastrigin, jr.key(1), steps=128) #type:ignore
+final_state, data = trainer.init_and_train(jr.key(1)) #type:ignore
 
 # 4. Plot results
 plt.plot(data["metrics"]["loss"])

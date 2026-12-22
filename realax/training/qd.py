@@ -1,22 +1,20 @@
+"""MAP-Elites style training with qdax (>=0.5) emitters and repertoires.
 
-"""Summary
+Same conventions as EvosaxTrainer, except that the task also returns descriptors:
+task(params, key, data) -> (fitness, descriptors, info). Fitness is maximized by default
+(qdax maximizes). Genotypes are stored flat in the repertoire (as needed by CMA emitters)
+and unraveled to the structure of params_like before evaluation.
 """
-from ctypes import Union
 from typing import Callable, TypeAlias, Tuple, Optional, NamedTuple
 
 import jax
-from jax.nn import initializers
-import jax.random as jr
-import jax
 import jax.numpy as jnp
-from jax.experimental.shard_map import shard_map as shmap
-from jax.sharding import Mesh, PartitionSpec as P
-from jax.experimental import mesh_utils
+import jax.random as jr
+from jax.flatten_util import ravel_pytree
 from jaxtyping import Float, PyTree
-import evosax as ex
-from .base import BaseTrainer
-from ..logging import Logger
 
+from .base import BaseTrainer
+from .utils import average_over_reps, make_population_eval
 
 from qdax.core.emitters.emitter import Emitter, EmitterState
 from qdax.core.emitters.cma_improvement_emitter import CMAImprovementEmitter
@@ -35,118 +33,93 @@ emitters = {
 }
 
 class QDState(NamedTuple):
-	"""Summary
-	"""
 	repertoire: MapElitesRepertoire
 	emitter_state: EmitterState | None
 
 
 class QDTrainer(BaseTrainer):
-
-	"""Summary
-	
-	Attributes:
-	    centroids (TYPE): Description
-	    emitter (TYPE): Description
-	    fitness_shaper (TYPE): Description
-	    n_devices (TYPE): Description
-	    params_shaper (TYPE): Description
-	    task (TYPE): Description
-	"""
 	#-------------------------------------------------------------------
 	emitter: Emitter
 	task : QDTask
 	centroids: jax.Array
-	params_shaper: ex.ParameterReshaper
+	params_like: Params
+	maximize: bool
+	init_std: float
 	n_devices: int
-	fitness_shaper: ex.FitnessShaper
-	sigma_init: float
 	#-------------------------------------------------------------------
 
 	def __init__(
-		self, 
+		self,
 		emitter: Emitter,
 		task: QDTask,
-		train_steps: int, 
-		params_like: Optional[Params]=None,
-		param_shaper: Optional[ex.ParameterReshaper]=None,
-		grid_shape: Optional[tuple[int]]=None,
+		train_steps: int,
+		params_like: Params,
+		grid_shape: Optional[tuple[int, ...]]=None,
 		bd_minval: Float=-1.,
 		bd_maxval: Float=1.,
 		centroids: Optional[jax.Array]=None,
-		fitness_shaper: ex.FitnessShaper=ex.FitnessShaper(),
+		maximize: bool=True,
 		eval_reps: int=1,
-		logger: Optional[Logger] = None, 
+		init_std: float=0.1,
+		qd_offset: float=0.,
 		progress_bar: Optional[bool] = False,
-		sigma_init: float=0.1,
-		n_devices: int=1):
-		"""Summary
-		
-		Args:
-		    emitter (Emitter): Description
-		    task (QDTask): Description
-		    train_steps (int): Description
-		    params_like (Optional[Params], optional): Description
-		    param_shaper (Optional[ex.ParameterReshaper], optional): Description
-		    grid_shape (Optional[tuple[int]], optional): Description
-		    bd_minval (Float, optional): Description
-		    bd_maxval (Float, optional): Description
-		    centroids (Optional[jax.Array], optional): Description
-		    fitness_shaper (ex.FitnessShaper, optional): Description
-		    logger (Optional[Logger], optional): Description
-		    progress_bar (Optional[bool], optional): Description
-		    n_devices (int, optional): Description
+		n_devices: int=1,
+		metrics_fn: Optional[Callable]=None):
 		"""
-		super().__init__(train_steps, logger, progress_bar)
-
-		if params_like is None:
-			assert param_shaper is not None
-			self.params_shaper = param_shaper
-		else:
-			self.params_shaper = ex.ParameterReshaper(params_like)
+		Args:
+		    emitter (Emitter): qdax emitter (its batch_size is the number of offspring per step)
+		    task (QDTask): task(params, key, data) -> (fitness, descriptors, info)
+		    train_steps (int): number of training steps
+		    params_like (Params): parameters pytree, center of the initial population
+		    grid_shape (Optional[tuple[int, ...]]): shape of a euclidean grid of centroids
+		    	(one of grid_shape or centroids must be given)
+		    bd_minval (Float): min descriptor value (grid centroids)
+		    bd_maxval (Float): max descriptor value (grid centroids)
+		    centroids (Optional[jax.Array]): centroids of the repertoire
+		    maximize (bool): if fitness is maximized (default) or minimized
+		    eval_reps (int): evaluations per individual, fitness and descriptors are averaged
+		    init_std (float): std of the gaussian noise around params_like of the initial population
+		    qd_offset (float): offset subtracted from fitnesses in the qd score (in qdax sign)
+		    progress_bar (Optional[bool]): if a progress bar is displayed during training
+		    n_devices (int): number of devices to split evaluations over
+		    metrics_fn (Optional[Callable]): extra metrics fn(state, step_data) -> dict
+		"""
+		super().__init__(train_steps, progress_bar, metrics_fn)
+		self.qd_offset = qd_offset
 
 		if grid_shape is None:
-			assert centroids is not None
+			assert centroids is not None, "one of grid_shape or centroids must be given"
 			self.centroids = centroids
-		else: 
+		else:
 			self.centroids = compute_euclidean_centroids(grid_shape, bd_minval, bd_maxval)
 
-
 		self.emitter = emitter
-		if eval_reps > 1:
-			def _eval_fn(p: Params, k: jax.Array, tp: Optional[PyTree]=None):
-				fit, bd, info = jax.vmap(task, in_axes=(None,0,None))(p, jr.split(k,eval_reps), tp)
-				return jnp.mean(fit), jnp.mean(bd,axis=0), info
-			self.task = _eval_fn
-		else :
-			self.task = task
+		self.params_like = params_like
+		self._flat_params, unravel = ravel_pytree(params_like)
+		self.task = average_over_reps(task, eval_reps)
+		self.maximize = maximize
+		self.init_std = init_std
 		self.n_devices = n_devices
-		self.fitness_shaper = fitness_shaper
-		self.sigma_init = sigma_init
+		self._eval = make_population_eval(self.task, n_devices, decode=unravel)
+		self.unravel = unravel
+
+	#-------------------------------------------------------------------
+
+	def _to_qdax(self, fitness: jax.Array) -> jax.Array:
+		"""Fitness in qdax convention (maximized)."""
+		return fitness if self.maximize else -fitness
 
 	#-------------------------------------------------------------------
 
 	def train_step(self, state: QDState, key: RandomKey, data: Optional[Data] = None) -> Tuple[QDState, Data]:
-		"""Summary
-		
-		Args:
-		    state (QDState): Description
-		    key (RandomKey): Description
-		    data (Optional[Data], optional): Description
-		
-		Returns:
-		    Tuple[QDState, Data]: Description
-		"""
 		kemit, keval = jr.split(key, 2)
-		x, *_ = self.emitter.emit(state.repertoire, state.emitter_state, kemit)
-		fitness, bd, eval_data = self.eval(x, keval, data) 
-		f = self.fitness_shaper.apply(x, fitness)
-		repertoire = state.repertoire.add(
-			x, bd, f, eval_data
-		)
+		x, _ = self.emitter.emit(state.repertoire, state.emitter_state, kemit)
+		fitness, bd, eval_data = self.eval(x, keval, data)
+		f = self._to_qdax(fitness)
+		repertoire = state.repertoire.add(x, bd, f, eval_data)
 		emitter_state = self.emitter.state_update(
 			emitter_state=state.emitter_state,
-			repertoire=state.repertoire,
+			repertoire=repertoire,
 			genotypes=x,
 			fitnesses=f,
 			descriptors=bd,
@@ -157,79 +130,31 @@ class QDTrainer(BaseTrainer):
 
 	#-------------------------------------------------------------------
 
+	def default_metrics(self, state: QDState, step_data: Data) -> dict:
+		"""coverage (fraction of filled cells), qd_score (sum of qdax-sign fitness - qd_offset
+		over filled cells), best_fitness in the repertoire (raw sign), mean raw fitness of the offspring."""
+		fit = state.repertoire.fitnesses.reshape(-1)
+		filled = fit > -jnp.inf
+		best = jnp.max(jnp.where(filled, fit, -jnp.inf))
+		return {"coverage": filled.mean(),
+				"qd_score": jnp.sum(jnp.where(filled, fit - self.qd_offset, 0.)),
+				"best_fitness": best if self.maximize else -best,
+				"fitness_mean": step_data["fitness"].mean()}
+
+	#-------------------------------------------------------------------
+
 	def initialize(self, key: jax.Array) -> QDState:
-		"""Summary
-		
-		Args:
-		    key (jax.Array): Description
-		
-		Returns:
-		    QDState: Description
-		"""
-		kemit, krep, keval = jr.split(key,3)
-		#init_genotypes = jnp.zeros((self.emitter.batch_size,self.params_shaper.total_params))
-		init_genotypes = jr.normal(krep, (self.emitter.batch_size,self.params_shaper.total_params)) * self.sigma_init
-		fit, bd, eval_data = self.eval(init_genotypes, keval, None)
-		repertoire = MapElitesRepertoire.init(init_genotypes, fit, bd, self.centroids)
-		emitter_state, _ = self.emitter.init(kemit, repertoire, init_genotypes, fit, bd, None)
+		kemit, kpop, keval = jr.split(key, 3)
+		noise = jr.normal(kpop, (self.emitter.batch_size, self._flat_params.shape[0])) * self.init_std
+		init_genotypes = self._flat_params[None] + noise
+		fitness, bd, eval_data = self.eval(init_genotypes, keval, None)
+		f = self._to_qdax(fitness)
+		repertoire = MapElitesRepertoire.init(init_genotypes, f, bd, self.centroids, extra_scores=eval_data)
+		emitter_state = self.emitter.init(kemit, repertoire, init_genotypes, f, bd, eval_data)
 		return QDState(repertoire=repertoire, emitter_state=emitter_state)
 
 	#-------------------------------------------------------------------
 
-	def eval(self, *args, **kwargs):
-		"""Summary
-		
-		Args:
-		    *args: Description
-		    **kwargs: Description
-		
-		Returns:
-		    TYPE: Description
-		"""
-		if self.n_devices == 1:
-			return self._eval(*args, **kwargs)
-		else:
-			return self._eval_shmap(*args, **kwargs)
-
-	#-------------------------------------------------------------------
-
-	def _eval(self, x: jax.Array, key: RandomKey, data: Data):
-		"""Summary
-		
-		Args:
-		    x (jax.Array): Description
-		    key (RandomKey): Description
-		    data (Data): Description
-		
-		Returns:
-		    Tuple[jax.Array, PyTree]: Description
-		"""
-		params = self.params_shaper.reshape(x)
-		_eval = jax.vmap(self.task, in_axes=(0, 0, None))
-		return _eval(params, jr.split(key, x.shape[0]), data)
-
-	#-------------------------------------------------------------------
-
-	def _eval_shmap(self, x: jax.Array, key: jax.Array, data: Data):
-		"""Summary
-		
-		Args:
-		    x (jax.Array): Description
-		    key (jax.Array): Description
-		    data (Data): Description
-		
-		Returns:
-		    Tuple[jax.Array, PyTree]: Description
-		"""
-		devices = mesh_utils.create_device_mesh((self.n_devices,))
-		device_mesh = Mesh(devices, axis_names=("p"))
-
-		_eval = lambda x, k, d: self.task(self.params_shaper.reshape_single(x), k, d)
-		batch_eval = jax.vmap(_eval, in_axes=(0,None,None))
-		sheval = shmap(batch_eval, 
-					   mesh=device_mesh, 
-					   in_specs=(P("p",), P(), P()),
-					   out_specs=(P("p"), P("p"), P("p")),
-					   check_rep=False)
-
-		return sheval(x, key, data)
+	def eval(self, x: jax.Array, key: RandomKey, data: Optional[Data]=None):
+		"""Evaluates a batch of flat genotypes x."""
+		return self._eval(x, key, data)

@@ -1,147 +1,90 @@
-from tqdm import tqdm
+from typing import Callable, Optional
+
 import jax
-import jax.experimental.host_callback as hcb
-from jax.experimental import io_callback
 import jax.numpy as jnp
-
-def progress_bar_scan(num_samples, message=None):
-    "Progress bar for a JAX scan"
-    if message is None:
-        message=""
-    tqdm_bars = {}
-
-    print_rate = 5
-    remainder = num_samples % print_rate
-
-    def _define_tqdm(arg):
-        tqdm_bars[0] = tqdm(range(num_samples))
-        tqdm_bars[0].set_description(message, refresh=False)
-        return jnp.zeros((),dtype=bool)
-
-    def _update_tqdm(arg):
-        tqdm_bars[0].update(arg)
-        return jnp.zeros((),dtype=bool)
-
-    def _update_progress_bar(iter_num):
-        "Updates tqdm progress bar of a JAX scan or loop"
-        _ = jax.lax.cond(
-            iter_num == 0,
-            lambda _: io_callback(_define_tqdm, jax.ShapeDtypeStruct((),bool), None),
-            lambda _: jnp.zeros((),dtype=bool),
-            operand=None,
-        )
-        _ = jax.lax.cond(
-            # update tqdm every multiple of `print_rate` except at the end
-            (iter_num % print_rate == 0) & (iter_num != num_samples-remainder),
-            lambda _: io_callback(_update_tqdm, jax.ShapeDtypeStruct((),bool), print_rate),
-            lambda _: jnp.zeros((),dtype=bool),
-            operand=None,
-        )
-        _ = jax.lax.cond(
-            # update tqdm by `remainder`
-            iter_num == num_samples-remainder,
-            lambda _: io_callback(_update_tqdm, jax.ShapeDtypeStruct((),bool), remainder),
-            lambda _: jnp.zeros((),dtype=bool),
-            operand=None,
-        )
-
-    def _close_tqdm(arg):
-        tqdm_bars[0].close()
-        return jnp.zeros((),dtype=bool)
-
-    def close_tqdm(result, iter_num):
-        _ = jax.lax.cond(
-            iter_num == num_samples-1,
-            lambda _: io_callback(_close_tqdm, jax.ShapeDtypeStruct((),bool), None),
-            lambda _: jnp.zeros((),dtype=bool),
-            operand=None,
-        )
-        return result
-
-    def _progress_bar_scan(func):
-        """Decorator that adds a progress bar to `body_fun` used in `lax.scan`.
-        Note that `body_fun` must either be looping over `np.arange(num_samples)`,
-        or be looping over a tuple who's first element is `np.arange(num_samples)`
-        This means that `iter_num` is the current iteration number
-        """
-        def wrapper_progress_bar(carry, x):
-            if type(x) is tuple:
-                iter_num, *_ = x
-            else:
-                iter_num = x   
-            _update_progress_bar(iter_num)
-            result = func(carry, x)
-            _ = close_tqdm(result, iter_num)
-            return result
-
-        return wrapper_progress_bar
-
-    return _progress_bar_scan
+import jax.random as jr
+from jax.sharding import PartitionSpec as P
+from tqdm import tqdm
 
 
+#-------------------------------------------------------------------
+# Progress bars
+#-------------------------------------------------------------------
 
-def progress_bar_fori(num_samples, message=None):
-    "Progress bar for a JAX scan"
-    if message is None:
-        message=""
-    tqdm_bars = {}
+def _progress_callback(num_steps: int, message: Optional[str]=None):
+	"""Returns a function to call inside a jitted loop (with the iteration number) that
+	advances a tqdm bar on host. The bar is created on the first call and closed after
+	num_steps calls, so the same compiled loop can be run several times."""
+	bars = {}
 
-    print_rate = 5
-    remainder = num_samples % print_rate
+	def update(_):
+		if "bar" not in bars:
+			bars["bar"] = tqdm(total=num_steps, desc=message or "")
+		bar = bars["bar"]
+		bar.update(1)
+		if bar.n >= num_steps:
+			bar.close()
+			del bars["bar"]
 
-    def _define_tqdm(arg, transform):
-        tqdm_bars[0] = tqdm(range(num_samples))
-        tqdm_bars[0].set_description(message, refresh=False)
+	return lambda i: jax.debug.callback(update, i)
 
-    def _update_tqdm(arg, transform):
-        tqdm_bars[0].update(arg)
 
-    def _update_progress_bar(iter_num):
-        "Updates tqdm progress bar of a JAX scan or loop"
-        _ = jax.lax.cond(
-            iter_num == 0,
-            lambda _: hcb.id_tap(_define_tqdm, None, result=iter_num),
-            lambda _: iter_num,
-            operand=None,
-        )
-        _ = jax.lax.cond(
-            # update tqdm every multiple of `print_rate` except at the end
-            (iter_num % print_rate == 0) & (iter_num != num_samples-remainder),
-            lambda _: hcb.id_tap(_update_tqdm, print_rate, result=iter_num),
-            lambda _: iter_num,
-            operand=None,
-        )
-        _ = jax.lax.cond(
-            # update tqdm by `remainder`
-            iter_num == num_samples-remainder,
-            lambda _: hcb.id_tap(_update_tqdm, remainder, result=iter_num),
-            lambda _: iter_num,
-            operand=None,
-        )
+def progress_bar_scan(num_steps: int, message: Optional[str]=None):
+	"""Decorator adding a progress bar to the body `f(carry, x)` of a lax.scan of num_steps steps."""
+	tick = _progress_callback(num_steps, message)
+	def deco(func):
+		def wrapper(carry, x):
+			tick(x)
+			return func(carry, x)
+		return wrapper
+	return deco
 
-    def _close_tqdm(arg, transform):
-        tqdm_bars[0].close()
 
-    def close_tqdm(result, iter_num):
-        return jax.lax.cond(
-            iter_num == num_samples-1,
-            lambda _: hcb.id_tap(_close_tqdm, None, result=result),
-            lambda _: result,
-            operand=None,
-        )
+def progress_bar_fori(num_steps: int, message: Optional[str]=None):
+	"""Decorator adding a progress bar to the body `f(i, carry)` of a lax.fori_loop of num_steps steps."""
+	tick = _progress_callback(num_steps, message)
+	def deco(func):
+		def wrapper(i, carry):
+			tick(i)
+			return func(i, carry)
+		return wrapper
+	return deco
 
-    def _progress_bar_scan(func):
-        """Decorator that adds a progress bar to `body_fun` used in `lax.scan`.
-        Note that `body_fun` must either be looping over `np.arange(num_samples)`,
-        or be looping over a tuple who's first element is `np.arange(num_samples)`
-        This means that `iter_num` is the current iteration number
-        """
-        def wrapper_progress_bar(x, carry):
-            iter_num = x   
-            _update_progress_bar(iter_num)
-            result = func(x, carry)
-            return close_tqdm(result, iter_num)
 
-        return wrapper_progress_bar
+#-------------------------------------------------------------------
+# Evaluation of populations (shared by evolutionary trainers)
+#-------------------------------------------------------------------
 
-    return _progress_bar_scan
+def average_over_reps(task: Callable, eval_reps: int) -> Callable:
+	"""Wraps task(params, key, data) -> (*scores, info) so that it is evaluated eval_reps
+	times with different keys: scores (fitness, descriptors...) are averaged over the
+	repetitions, info is stacked (leading axis eval_reps)."""
+	if eval_reps <= 1:
+		return task
+
+	def _task(params, key, data=None):
+		*scores, info = jax.vmap(task, in_axes=(None, 0, None))(params, jr.split(key, eval_reps), data)
+		return *[jnp.mean(s, axis=0) for s in scores], info
+
+	return _task
+
+
+def make_population_eval(task: Callable, n_devices: int=1, decode: Callable=lambda x: x) -> Callable:
+	"""Returns eval(population, key, data) evaluating task(decode(x), key, data) on every
+	member of population (a pytree with a leading population axis), each with its own key.
+	With n_devices > 1 the population is split over devices with shard_map (its size must be
+	divisible by n_devices); data is replicated."""
+	# Auto axis: shard_map reshards its (replicated) inputs itself
+	mesh = (jax.make_mesh((n_devices,), ("p",), axis_types=(jax.sharding.AxisType.Auto,))
+			if n_devices > 1 else None)
+
+	def eval_fn(population, key, data=None):
+		popsize = jax.tree.leaves(population)[0].shape[0]
+		# data is closed over (not an argument): replicated on all devices, may be None
+		batched = jax.vmap(lambda x, k: task(decode(x), k, data))
+		if mesh is not None:
+			batched = jax.shard_map(batched, mesh=mesh, in_specs=(P("p"), P("p")),
+									out_specs=P("p"), check_vma=False)
+		return batched(population, jr.split(key, popsize))
+
+	return eval_fn

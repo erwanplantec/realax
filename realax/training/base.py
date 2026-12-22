@@ -1,207 +1,147 @@
-"""Summary
-"""
-#TODO: add option to add data generator (default return None)
-# providing data ate each trainign step
+"""Base trainer: training loops shared by all trainers.
 
+A trainer implements `initialize(key)` and `train_step(state, key, data)`, and optionally
+`metrics(state, step_data)` (scalars logged by experiments). Step i (0-based) always uses the
+key `jr.fold_in(key, i)`: every loop (scan, fori_loop, python loop, chunks of an experiment)
+follows the same random stream, whatever the chunking. Results agree up to floating point
+rounding (XLA compiles a 1000-step scan and ten 100-step chunks into different programs); a
+resumed run reuses the same chunk program as an uninterrupted one.
+"""
 from .utils import progress_bar_scan, progress_bar_fori
-from ..logging import Logger
 
 import jax
 import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx
-from typing import Optional, Tuple, Any, TypeAlias
-import jax.experimental.host_callback as hcb
-import wandb
+from typing import Callable, Dict, Optional, Tuple, Any, TypeAlias
 from jaxtyping import PyTree
 
 Data: TypeAlias = PyTree[...]
 TrainState: TypeAlias = PyTree[...]
+Metrics: TypeAlias = Dict[str, jax.Array]
+
 
 class BaseTrainer:
 
-	def __init__(self, 
-				 train_steps: int, 
-				 logger: Optional[Logger]=None,
-				 progress_bar: Optional[bool]=False):
+	def __init__(self,
+				 train_steps: int,
+				 progress_bar: Optional[bool]=False,
+				 metrics_fn: Optional[Callable[[TrainState, Data], Metrics]]=None):
 		"""
-		Base trainer class: implements trianing loops and data management
-		
 		Args:
 		    train_steps (int): number of training steps
-		    logger (Optional[Logger], optional): optional logger
-		    progress_bar (Optional[bool], optional): if progress bar is dispalyed during training
+		    progress_bar (Optional[bool]): if a progress bar is displayed during training
+		    metrics_fn (Optional[Callable]): extra metrics fn(state, step_data) -> dict of
+		    	arrays, merged with the trainer's default metrics (see `metrics`)
 		"""
-		
 		self.train_steps = train_steps
 		self.progress_bar = progress_bar
-		self.logger = logger
+		self.metrics_fn = metrics_fn
+		self._chunk_fn = None
 
 	#-------------------------------------------------------------------
 
 	def __call__(self, key: jax.Array):
-		"""Callback for init_and_train
-		
-		Args:
-		    key (jax.Array)
-		
-		Returns:
-		    TYPE: Description
-		"""
 		return self.init_and_train(key)
 
+	#-------------------------------------------------------------------
+	# To implement
+	#-------------------------------------------------------------------
+
+	def initialize(self, key: jax.Array)->TrainState:
+		raise NotImplementedError
+
+	def train_step(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->Tuple[TrainState, Any]:
+		raise NotImplementedError
+
+	def default_metrics(self, state: TrainState, step_data: Data) -> Metrics:
+		"""Small summary of a step (scalars), logged by experiments. Override in trainers."""
+		return {}
+
+	#-------------------------------------------------------------------
+
+	def metrics(self, state: TrainState, step_data: Data) -> Metrics:
+		"""default_metrics + metrics_fn (if given)."""
+		out = dict(self.default_metrics(state, step_data))
+		if self.metrics_fn is not None:
+			out.update(self.metrics_fn(state, step_data))
+		return out
+
+	#-------------------------------------------------------------------
+	# Loops
 	#-------------------------------------------------------------------
 
 	def train(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->Tuple[TrainState, Data]:
 		"""
-		Executes training from initial training state using scan
-		Since scan stacks all the outputs this method can require a lot of memory 
-		(see train_ for a lighter method)
-		
-		Args:
-		    state (TrainState): Description
-		    key (jax.Array): Description
-		    data (Optional[Data], optional): Description
-		
-		Returns:
-		    Tuple[TrainState, Data]: Returns final train state as well as stacked data
+		Training with lax.scan. Returns the final state and the stacked states and step data
+		({"states": ..., "metrics": ...}): memory heavy, see train_ for a lighter loop.
 		"""
-
-		def _step(c, x):
-			"""Summary
-			
-			Args:
-			    c (TYPE): Description
-			    x (TYPE): Description
-			
-			Returns:
-			    TYPE: Description
-			"""
-			s, k = c
-			k, k_ = jr.split(k)
-			s, step_data = self.train_step(s, k_, data)
-			
-			if self.logger is not None:
-				self.logger.log(s, step_data)
-
-			return [s, k], {"states": s, "metrics": step_data}
+		def _step(s, i):
+			s, step_data = self.train_step(s, jr.fold_in(key, i), data)
+			return s, {"states": s, "metrics": step_data}
 
 		if self.progress_bar:
 			_step = progress_bar_scan(self.train_steps)(_step) #type: ignore
 
-		[state, key], train_data = jax.lax.scan(_step, [state, key], jnp.arange(self.train_steps))
-
-		return state, train_data
+		return jax.lax.scan(_step, state, jnp.arange(self.train_steps))
 
 	#-------------------------------------------------------------------
 
 	def train_(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->TrainState:
-		"""
-		Executes training from initial training state using fori_loop
-		
-		Args:
-		    state (TrainState): Description
-		    key (jax.Array): Description
-		    data (Optional[Data], optional): Description
-		
-		Returns:
-		    TrainState: Description
-		"""
-
-		def _step(i, c):
-			"""Summary
-			
-			Args:
-			    i (TYPE): Description
-			    c (TYPE): Description
-			
-			Returns:
-			    TYPE: Description
-			"""
-			s, k = c
-			k, k_ = jr.split(k)
-			s, step_data = self.train_step(s, k_, data)
-			if self.logger is not None:
-				self.logger.log(s, step_data)
-			return [s, k]
+		"""Training with lax.fori_loop: returns the final state only."""
+		def _step(i, s):
+			s, _ = self.train_step(s, jr.fold_in(key, i), data)
+			return s
 
 		if self.progress_bar:
 			_step = progress_bar_fori(self.train_steps)(_step) #type: ignore
 
-		[state, key] = jax.lax.fori_loop(0, self.train_steps, _step, [state, key])
-		return state
+		return jax.lax.fori_loop(0, self.train_steps, _step, state)
 
 	#-------------------------------------------------------------------
 
 	def train__(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->TrainState:
+		"""
+		Training with a python for loop over a jitted train step: lighter compilation, host code
+		can run between steps.
+		"""
+		step_fn = eqx.filter_jit(lambda s, k, d: self.train_step(s, k, d)[0])
+		steps = range(self.train_steps)
+		if self.progress_bar:
+			from tqdm import tqdm
+			steps = tqdm(steps)
+		for i in steps:
+			state = step_fn(state, jr.fold_in(key, i), data)
+		return state
 
+	#-------------------------------------------------------------------
 
-		raise NotImplementedError
+	def train_chunk(self, state: TrainState, key: jax.Array, start: int, n: int,
+					data: Optional[Data]=None) -> Tuple[TrainState, Metrics]:
+		"""
+		Steps start, ..., start+n-1 in one jitted lax.scan (compiled once per value of n).
+		Returns the new state and the metrics of each step (arrays with leading axis n).
+		Used by realax.experiment to run, log and checkpoint in chunks.
+		"""
+		if self._chunk_fn is None:
+			def chunk(state, key, start, n, data):
+				def _step(s, i):
+					s, step_data = self.train_step(s, jr.fold_in(key, i), data)
+					return s, self.metrics(s, step_data)
+				return jax.lax.scan(_step, state, start + jnp.arange(n))
+			self._chunk_fn = jax.jit(chunk, static_argnums=(3,))
+		return self._chunk_fn(state, key, start, n, data)
 
 	#-------------------------------------------------------------------
 
 	def init_and_train(self, key: jax.Array, data: Optional[Data]=None)->Tuple[TrainState, Data]:
-		"""Summary
-		
-		Args:
-		    key (jax.Array): Description
-		    data (Optional[Data], optional): Description
-		
-		Returns:
-		    Tuple[TrainState, Data]: Description
-		"""
 		init_key, train_key = jr.split(key)
-		state = self.initialize(init_key)
-		return self.train(state, train_key, data)
-
-	#-------------------------------------------------------------------
+		return self.train(self.initialize(init_key), train_key, data)
 
 	def init_and_train_(self, key: jax.Array, data: Optional[Data]=None)->TrainState:
-		"""Summary
-		
-		Args:
-		    key (jax.Array): Description
-		    data (Optional[Data], optional): Description
-		
-		Returns:
-		    TrainState: Description
-		"""
 		init_key, train_key = jr.split(key)
-		state = self.initialize(init_key)
-		return self.train_(state, train_key, data)
-
-	#-------------------------------------------------------------------
+		return self.train_(self.initialize(init_key), train_key, data)
 
 	def init_and_train__(self, key: jax.Array, data: Optional[Data]=None)->TrainState:
-
 		init_key, train_key = jr.split(key)
-		state = self.initialize(init_key)
-		return self.train__(state, train_key, data)
-
-	#-------------------------------------------------------------------
-
-	def train_step(self, state: TrainState, key: jax.Array, data: Optional[Data]=None)->Tuple[TrainState, Any]:
-		"""Summary
-		
-		Args:
-		    state (TrainState): Description
-		    key (jax.Array): Description
-		    data (Optional[Data], optional): Description
-		
-		Raises:
-		    NotImplementedError: Description
-		"""
-		raise NotImplementedError
-
-	#-------------------------------------------------------------------
-
-	def initialize(self, key: jax.Array)->TrainState:
-		"""Summary
-		
-		Args:
-		    key (jax.Array): Description
-		
-		Raises:
-		    NotImplementedError: Description
-		"""
-		raise NotImplementedError
+		return self.train__(self.initialize(init_key), train_key, data)

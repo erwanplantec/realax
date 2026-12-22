@@ -4,7 +4,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import matplotlib.pyplot as plt
 import numpy as np
-import wandb
 
 # 1. define your fitness function
 def rastrigin(x, key=None, data=None):
@@ -18,12 +17,9 @@ def rastrigin(x, key=None, data=None):
 dims = 2
 prms = jnp.zeros((dims,))
 
-logger = rx.Logger(True, rx.logging.default_es_metrics)
-
-# 3. Run es
-wandb.init(project="example", config=dict())
-evolved_prms, _, data = rx.evolve(prms, rastrigin, jr.key(1), steps=32, logger=logger, progress_bar=False) #type:ignore
-wandb.finish()
+# 3. Run es (rastrigin is minimized)
+evolved_prms, _, data = rx.evolve(prms, rastrigin, jr.key(1), strategy="CMA_ES", popsize=32, steps=32,
+								  maximize=False, progress_bar=True) #type:ignore
 
 # 3. Plot data
 fitnesses = data["metrics"]["fitness"]
